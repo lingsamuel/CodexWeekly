@@ -1,13 +1,38 @@
 use crate::{
+    daemon::Daemon,
     source::{AppServerMode, CodexSource},
     state::{broadcast, now, AppState},
 };
-use limit_core::{quota::ParsedQuota, quota_rpc::read_quota};
+use limit_core::{
+    quota::ParsedQuota,
+    quota_rpc::{read_quota, read_quota_with_rpc},
+};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tokio::io::BufReader;
 
-pub async fn fetch(source: &CodexSource) -> Result<ParsedQuota, String> {
+pub(crate) async fn fetch(
+    daemon: &Daemon,
+    source: &CodexSource,
+    revision: u64,
+) -> Result<(ParsedQuota, &'static str), String> {
+    // 连不上 daemon 或无法验证周额度时，沿用独立进程查询，额度与会话故障各自处理。
+    let preferred = tokio::time::timeout(
+        Duration::from_secs(12),
+        read_quota_with_rpc(
+            |request| daemon.rpc(source, revision, request),
+            source.cache_key(),
+            now,
+        ),
+    )
+    .await;
+    if let Ok(Ok(quota)) = preferred {
+        return Ok((quota, "daemon"));
+    }
+    fetch_stdio(source).await.map(|quota| (quota, "stdio"))
+}
+
+async fn fetch_stdio(source: &CodexSource) -> Result<ParsedQuota, String> {
     let mut child = source
         .app_server(AppServerMode::Quota)
         .await?
@@ -62,7 +87,7 @@ pub fn start(app: AppHandle) {
             }
             let result = match source {
                 Ok(source) => tokio::select! {
-                    result = fetch(&source) => result.map(|quota| (source, quota)),
+                    result = fetch(&state.daemon, &source, revision) => result.map(|(quota, _)| (source, quota)),
                     _ = source_changed.changed() => continue,
                     _ = state.shutdown.notified() => return,
                 },

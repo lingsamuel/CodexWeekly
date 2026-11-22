@@ -1,6 +1,40 @@
-use limit_core::{quota::parse_quota, quota_rpc::read_quota};
+use limit_core::{
+    quota::parse_quota,
+    quota_rpc::{read_quota, read_quota_with_rpc},
+};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+#[tokio::test]
+async fn reads_quota_and_identity_over_an_already_initialized_connection() {
+    let mut methods = Vec::new();
+    let quota = read_quota_with_rpc(
+        |request: Value| {
+            let method = request["method"].as_str().unwrap();
+            methods.push(method.to_string());
+            std::future::ready(match method {
+                "account/rateLimits/read" => {
+                    assert!(request.get("params").is_none());
+                    Ok(json!({"rateLimits":{"secondary":{"usedPercent":42,"windowDurationMins":10080,"resetsAt":1234}}}))
+                }
+                "account/read" => {
+                    assert_eq!(request["params"], json!({"refreshToken":false}));
+                    Ok(json!({"workspaceRouting":{"chatgptAccountId":"test-workspace"}}))
+                }
+                _ => panic!("unexpected RPC {method}"),
+            })
+        },
+        "windows",
+        || 5,
+    )
+    .await
+    .unwrap();
+    assert_eq!(methods, ["account/rateLimits/read", "account/read"]);
+    assert_eq!(quota.sample.remaining_percent, 58.0);
+    assert_eq!(quota.sample.resets_at, Some(1234));
+    let expected = parse_quota(&json!({"accountId":"test-workspace","rateLimits":{"primary":{"usedPercent":42,"windowDurationMins":10080}}}), 5).unwrap();
+    assert_eq!(quota.account_key, expected.account_key);
+}
 
 #[tokio::test]
 async fn reads_weekly_quota_after_initialization_and_has_read_only_identity_fallback() {

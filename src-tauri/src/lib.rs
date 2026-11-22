@@ -3,6 +3,7 @@
 mod activity;
 mod collector;
 mod commands;
+mod daemon;
 mod overlay_geometry;
 mod overlay_input;
 mod overlay_recovery;
@@ -11,13 +12,14 @@ mod state;
 mod tray;
 mod windows;
 
+use daemon::Daemon;
 use limit_core::{
     settings::{Settings, SourceKind},
     store::Store,
 };
 use source::CodexSource;
 use state::{AppData, AppState};
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 use tauri::{Manager, RunEvent};
 
 pub fn run() {
@@ -26,14 +28,7 @@ pub fn run() {
     if let Some(path) = argument(&arguments, "--diagnose-sessions") {
         let result = tauri::async_runtime::block_on(async {
             let source = diagnostic_source(&arguments)?;
-            tokio::time::timeout(std::time::Duration::from_secs(35), async {
-                activity::ActivityClient::connect(&source, started_at)
-                    .await?
-                    .fetch_counts()
-                    .await
-            })
-            .await
-            .unwrap_or_else(|_| Err("读取 Codex 会话统计超时。".into()))
+            activity::diagnose(&source, started_at).await
         });
         let report = match &result {
             Ok(counts) => {
@@ -59,11 +54,11 @@ pub fn run() {
     }
     if let Some(path) = argument(&arguments, "--diagnose") {
         let result = tauri::async_runtime::block_on(async {
-            collector::fetch(&diagnostic_source(&arguments)?).await
+            collector::fetch(&Daemon::default(), &diagnostic_source(&arguments)?, 0).await
         });
         let output = match &result {
-            Ok(quota) => {
-                serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"ok":true,"quota":quota.sample})
+            Ok((quota, transport)) => {
+                serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"ok":true,"transport":transport,"quota":quota.sample})
             }
             Err(error) => {
                 serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"ok":false,"error":error})
@@ -101,6 +96,7 @@ pub fn run() {
             preferences.settings.validate()?;
             let first_run = store.latest()?.is_none();
             let state = AppState {
+                daemon: Daemon::default(),
                 data: Mutex::new(AppData {
                     store,
                     preferences,
@@ -139,15 +135,20 @@ pub fn run() {
                 "无法启动 Codex Weekly。\n请检查 WebView2 运行时和应用数据目录。\n\n{error}"
             ))
         });
-    app.run(|app, event| {
+    app.run(|app, event| match event {
         // 关闭主面板后保留托盘和悬浮窗；托盘显式退出仍正常结束。
-        if let RunEvent::ExitRequested { code, api, .. } = event {
-            if code.is_none() {
-                api.prevent_exit();
-            } else {
-                app.state::<AppState>().shutdown.notify_waiters();
-            }
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => api.prevent_exit(),
+        RunEvent::ExitRequested { .. } => app.state::<AppState>().shutdown.notify_waiters(),
+        RunEvent::Exit => {
+            // Tauri 会直接结束进程，先关闭保存在应用状态中的空闲代理。
+            let state = app.state::<AppState>();
+            tauri::async_runtime::block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(2), state.daemon.close()).await;
+            });
         }
+        _ => {}
     });
 }
 

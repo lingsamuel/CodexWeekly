@@ -1,15 +1,49 @@
 use crate::quota::{hash_account_id, parse_quota, ParsedQuota};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const DISCONNECTED: &str = "Codex app-server 已退出或连接断开。";
 
+/// 额度采集使用的已初始化 RPC 连接。请求可在后台采集任务中等待。
+pub trait QuotaRpc {
+    fn request(&mut self, request: Value) -> impl Future<Output = Result<Value, String>> + Send;
+}
+
+impl<F, Reply> QuotaRpc for F
+where
+    F: FnMut(Value) -> Reply,
+    Reply: Future<Output = Result<Value, String>> + Send,
+{
+    fn request(&mut self, request: Value) -> impl Future<Output = Result<Value, String>> + Send {
+        self(request)
+    }
+}
+
+struct StdioRpc<R, W> {
+    reader: R,
+    writer: W,
+    id: u64,
+}
+
+impl<R, W> QuotaRpc for StdioRpc<R, W>
+where
+    R: AsyncBufRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    async fn request(&mut self, mut request: Value) -> Result<Value, String> {
+        self.id += 1;
+        request["id"] = json!(self.id);
+        send(&mut self.writer, request).await?;
+        receive(&mut self.reader, self.id).await
+    }
+}
+
 /// 从已启动的 Codex app-server 读取周额度。调用方负责超时和进程回收。
 pub async fn read_quota(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    writer: &mut (impl AsyncWrite + Unpin),
+    reader: &mut (impl AsyncBufRead + Unpin + Send),
+    writer: &mut (impl AsyncWrite + Unpin + Send),
     source_key: &str,
     recorded_at: impl FnOnce() -> i64,
 ) -> Result<ParsedQuota, String> {
@@ -18,18 +52,39 @@ pub async fn read_quota(
     },"capabilities":{"experimentalApi":true}}})).await?;
     receive(reader, 1).await?;
     send(writer, json!({"method":"initialized","params":{}})).await?;
-    send(writer, json!({"id":2,"method":"account/rateLimits/read"})).await?;
-    let mut limits = receive(reader, 2).await?;
+    read_quota_with_rpc(
+        StdioRpc {
+            reader,
+            writer,
+            id: 1,
+        },
+        source_key,
+        recorded_at,
+    )
+    .await
+}
+
+/// 通过已完成初始化的连接读取额度与账号，供不同传输共用同一套历史归属规则。
+pub async fn read_quota_with_rpc(
+    mut rpc: impl QuotaRpc,
+    source_key: &str,
+    recorded_at: impl FnOnce() -> i64,
+) -> Result<ParsedQuota, String> {
+    let mut limits = rpc
+        .request(json!({"method":"account/rateLimits/read"}))
+        .await?;
     let quota_id = identity(&limits, "accountId").map(str::to_owned);
+    let account_read =
+        rpc.request(json!({"method":"account/read","params":{"refreshToken":false}}));
     let response = if quota_id.is_some() {
         // 额度自带稳定 ID 时，兼容旧曲线的额外查询即使失败，仍可记录有效采样。
-        tokio::time::timeout(Duration::from_secs(2), read_account(reader, writer))
+        tokio::time::timeout(Duration::from_secs(2), account_read)
             .await
             .ok()
             .and_then(Result::ok)
             .unwrap_or_default()
     } else {
-        read_account(reader, writer).await?
+        account_read.await?
     };
     let account = &response["account"];
     let routing_id = identity(&response["workspaceRouting"], "chatgptAccountId");
@@ -60,18 +115,6 @@ pub async fn read_quota(
         quota.personal_email_key = email.map(hash_account_id);
     }
     Ok(quota)
-}
-
-async fn read_account(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    writer: &mut (impl AsyncWrite + Unpin),
-) -> Result<Value, String> {
-    send(
-        writer,
-        json!({"id":3,"method":"account/read","params":{"refreshToken":false}}),
-    )
-    .await?;
-    receive(reader, 3).await
 }
 
 fn identity<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

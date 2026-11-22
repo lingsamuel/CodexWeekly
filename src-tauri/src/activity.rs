@@ -1,8 +1,8 @@
 use crate::{
-    source::{AppServerMode, CodexSource},
+    daemon::Daemon,
+    source::CodexSource,
     state::{broadcast, now, AppState},
 };
-use futures_util::{SinkExt, StreamExt};
 use limit_core::activity::{
     latest_completed_turn_id, parse_thread_page, summarize_threads, CompletionKey, SessionCounts,
     SessionDetail, SessionThread,
@@ -13,110 +13,51 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Manager};
-use tokio::{
-    io::Join,
-    process::{Child, ChildStdin, ChildStdout},
-};
-use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
 use windows_sys::Win32::Media::Audio::{PlaySoundA, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 
 static COMPLETION_CHIME: &[u8] = include_bytes!("../sounds/completion-chime.wav");
 
-pub(crate) struct ActivityClient {
-    socket: WebSocketStream<Join<ChildStdout, ChildStdin>>,
-    _process: Child,
-    request_id: u64,
+struct Activity {
     started_at: i64,
     completed: HashMap<CompletionKey, Option<String>>,
 }
 
-impl ActivityClient {
-    pub(crate) async fn connect(source: &CodexSource, started_at: i64) -> Result<Self, String> {
-        let mut process = source
-            .app_server(AppServerMode::DaemonProxy)
-            .await?
-            .spawn()
-            .map_err(|_| source.launch_error())?;
-        let reader = process.stdout.take().ok_or("无法读取会话代理。")?;
-        let writer = process.stdin.take().ok_or("无法连接会话代理。")?;
-        let (socket, _) = tokio::time::timeout(
-            Duration::from_secs(12),
-            client_async("ws://localhost/", tokio::io::join(reader, writer)),
-        )
-        .await
-        .map_err(|_| "连接 Codex daemon 超时。".to_string())?
-        .map_err(|_| "Codex daemon 暂不可用，会话气泡已隐藏。".to_string())?;
-        let mut client = Self {
-            socket,
-            _process: process,
-            request_id: 0,
+impl Activity {
+    fn new(started_at: i64) -> Self {
+        Self {
             started_at,
             completed: HashMap::new(),
-        };
-        client.rpc("initialize",json!({"clientInfo":{"name":"codex_weekly_overlay","title":"Codex Weekly Overlay","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await?;
-        client
-            .socket
-            .send(Message::Text(
-                json!({"method":"initialized","params":{}})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .map_err(|_| "Codex 会话代理已断开。".to_string())?;
-        Ok(client)
+        }
     }
 
-    async fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.request_id += 1;
-        let id = self.request_id;
-        tokio::time::timeout(Duration::from_secs(8), async {
-            self.socket
-                .send(Message::Text(
-                    json!({"id":id,"method":method,"params":params})
-                        .to_string()
-                        .into(),
-                ))
-                .await
-                .map_err(|_| "Codex 会话代理已断开。".to_string())?;
-            while let Some(message) = self.socket.next().await {
-                match message.map_err(|_| "Codex 会话连接异常。".to_string())? {
-                    Message::Text(text) => {
-                        let value: Value = serde_json::from_str(&text)
-                            .map_err(|_| "Codex 会话协议响应无效。".to_string())?;
-                        if value.get("id").and_then(Value::as_u64) == Some(id)
-                            && value.get("method").is_none()
-                        {
-                            if value.get("error").is_some() {
-                                return Err("Codex 会话接口暂不支持此只读查询。".into());
-                            }
-                            return value
-                                .get("result")
-                                .cloned()
-                                .ok_or_else(|| "Codex 会话响应不完整。".into());
-                        }
-                    }
-                    Message::Ping(_) => self
-                        .socket
-                        .flush()
-                        .await
-                        .map_err(|_| "Codex 会话连接已断开。".to_string())?,
-                    Message::Close(_) => return Err("Codex 会话连接已关闭。".into()),
-                    _ => {}
-                }
-            }
-            Err("Codex 会话连接已断开。".into())
-        })
-        .await
-        .map_err(|_| "读取 Codex 会话状态超时。".to_string())?
-    }
-
-    pub(crate) async fn fetch_counts(&mut self) -> Result<SessionCounts, String> {
+    async fn fetch_counts(
+        &mut self,
+        daemon: &Daemon,
+        source: &CodexSource,
+        revision: u64,
+    ) -> Result<SessionCounts, String> {
         let mut cursor = None::<String>;
         let mut receipts_available = true;
         let mut threads = HashMap::<String, SessionThread>::new();
         let mut cursors = HashSet::new();
         loop {
-            let response = self.rpc("thread/list",json!({"limit":100,"sortKey":"updated_at","sourceKinds":["cli","vscode","appServer"],"archived":false,"useStateDbOnly":true,"cursor":cursor})).await?;
+            let response = daemon
+                .rpc(
+                    source,
+                    revision,
+                    json!({
+                        "method": "thread/list",
+                        "params": {
+                            "limit": 100,
+                            "sortKey": "updated_at",
+                            "sourceKinds": ["cli", "vscode", "appServer"],
+                            "archived": false,
+                            "useStateDbOnly": true,
+                            "cursor": cursor,
+                        },
+                    }),
+                )
+                .await?;
             let page = parse_thread_page(&response)?;
             receipts_available &= page.read_states_available;
             for thread in page.threads {
@@ -141,10 +82,27 @@ impl ActivityClient {
                 continue;
             }
             // 只取最后一轮的元数据，不加载聊天内容，也不修改官方已读回执。
-            match self.rpc("thread/turns/list",json!({"threadId":key.thread_id,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"})).await {
-                Ok(response) => if let Ok(completed) = latest_completed_turn_id(&response, self.started_at) {
-                    self.completed.insert(key,completed);
-                },
+            match daemon
+                .rpc(
+                    source,
+                    revision,
+                    json!({
+                        "method": "thread/turns/list",
+                        "params": {
+                            "threadId": key.thread_id,
+                            "limit": 1,
+                            "sortDirection": "desc",
+                            "itemsView": "notLoaded",
+                        },
+                    }),
+                )
+                .await
+            {
+                Ok(response) => {
+                    if let Ok(completed) = latest_completed_turn_id(&response, self.started_at) {
+                        self.completed.insert(key, completed);
+                    }
+                }
                 // 未读详情不可用不应抹去已经完整读取的工作中数量。
                 Err(_) => break,
             }
@@ -157,7 +115,12 @@ impl ActivityClient {
         ))
     }
 
-    async fn fill_projects(&mut self, counts: &mut SessionCounts) {
+    async fn fill_projects(
+        daemon: &Daemon,
+        source: &CodexSource,
+        revision: u64,
+        counts: &mut SessionCounts,
+    ) {
         let mut projects = HashMap::<String, Vec<&mut SessionDetail>>::new();
         for detail in counts
             .working_details
@@ -172,8 +135,12 @@ impl ActivityClient {
         let mut cursor = None::<String>;
         let mut cursors = HashSet::new();
         while !projects.is_empty() {
-            let Ok(response) = self
-                .rpc("project/list", json!({"limit":100,"cursor":cursor}))
+            let Ok(response) = daemon
+                .rpc(
+                    source,
+                    revision,
+                    json!({"method":"project/list","params":{"limit":100,"cursor":cursor}}),
+                )
                 .await
             else {
                 return;
@@ -218,8 +185,8 @@ pub fn start(app: AppHandle, started_at: i64) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let mut source_changed = state.source_changed.subscribe();
-        let mut client: Option<ActivityClient> = None;
-        let mut client_revision = 0;
+        let mut activity = Activity::new(started_at);
+        let mut activity_revision = 0;
         let mut seen_completions = HashMap::<CodexSource, HashSet<_>>::new();
         loop {
             let (source, revision) = {
@@ -229,18 +196,19 @@ pub fn start(app: AppHandle, started_at: i64) {
                 source_changed.borrow_and_update();
                 (data.source.clone(), data.source_revision)
             };
-            if client_revision != revision {
-                client = None;
-                client_revision = revision;
+            if activity_revision != revision {
+                state.daemon.discard_before(revision).await;
+                activity.completed.clear();
+                activity_revision = revision;
             }
             if let Some(source) = source {
                 let result = tokio::select! {
-                    result = refresh_counts(&mut client, &source, started_at) => result,
+                    result = refresh_counts(&mut activity, &state.daemon, &source, revision) => result,
                     _ = source_changed.changed() => continue,
                     _ = state.shutdown.notified() => return,
                 };
                 if result.is_err() {
-                    client = None;
+                    activity.completed.clear();
                 }
                 if let Ok(mut data) = state.lock() {
                     if data.source_revision == revision {
@@ -284,24 +252,34 @@ pub fn start(app: AppHandle, started_at: i64) {
 }
 
 async fn refresh_counts(
-    client: &mut Option<ActivityClient>,
+    activity: &mut Activity,
+    daemon: &Daemon,
+    source: &CodexSource,
+    revision: u64,
+) -> Result<SessionCounts, String> {
+    let mut counts = tokio::time::timeout(
+        Duration::from_secs(35),
+        activity.fetch_counts(daemon, source, revision),
+    )
+    .await
+    .unwrap_or_else(|_| Err("读取 Codex 会话统计超时。".into()))?;
+    // 项目名称可独立降级为工作目录。查询失败时保留计数和标题。
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        Activity::fill_projects(daemon, source, revision, &mut counts),
+    )
+    .await;
+    Ok(counts)
+}
+
+pub(crate) async fn diagnose(
     source: &CodexSource,
     started_at: i64,
 ) -> Result<SessionCounts, String> {
-    let mut counts = tokio::time::timeout(Duration::from_secs(35), async {
-        // 重连和切换来源都沿用程序入口的时间，保留本次运行已经完成的任务。
-        let client = match &mut *client {
-            Some(client) => client,
-            slot => slot.insert(ActivityClient::connect(source, started_at).await?),
-        };
-        client.fetch_counts().await
-    })
+    tokio::time::timeout(
+        Duration::from_secs(35),
+        Activity::new(started_at).fetch_counts(&Daemon::default(), source, 0),
+    )
     .await
-    .unwrap_or_else(|_| Err("读取 Codex 会话统计超时。".into()))?;
-    if let Some(client) = client {
-        // 项目名称可独立降级为工作目录。查询失败时保留计数和标题。
-        let _ =
-            tokio::time::timeout(Duration::from_secs(2), client.fill_projects(&mut counts)).await;
-    }
-    Ok(counts)
+    .unwrap_or_else(|_| Err("读取 Codex 会话统计超时。".into()))
 }

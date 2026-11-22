@@ -1,4 +1,4 @@
-use crate::source::CodexSource;
+use crate::{daemon::Daemon, source::CodexSource};
 use limit_core::{
     activity::SessionCounts,
     quota::{ParsedQuota, QuotaSample},
@@ -12,6 +12,7 @@ use tokio::sync::{watch, Notify};
 
 pub struct AppState {
     pub data: Mutex<AppData>,
+    pub daemon: Daemon,
     pub refresh: Notify,
     pub activity_refresh: Notify,
     pub source_changed: watch::Sender<()>,
