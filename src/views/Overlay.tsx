@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { beginDrag, demoMode, desktopMode, openDashboard, setOverlayHitRegions, setTrayImage, subscribeOverlayEvent } from '../lib/api';
-import { extraResetCaption } from '../lib/codexResets';
+import { extraResetCaption, extraResetDeadline } from '../lib/codexResets';
 import { errorMessage, quotaPace, resetLabel } from '../lib/format';
 import { useCodexResets } from '../lib/useCodexResets';
 import { useOverlayDetailsWindow } from '../lib/useOverlayDetailsWindow';
@@ -115,6 +115,10 @@ export function Overlay() {
   const caption = extraCaption ?? resetLabel(snapshot.quota?.resetsAt, 'countdown', now);
   const dragHint = snapshot.locked ? '已锁定，可从会话气泡拖动' : '拖动调整位置，双击打开面板';
   const widgetTitle = actionError ?? snapshot.error ?? (status ? `${dragHint} · ${status}` : dragHint);
+  // 圆环只放倒计时，绝对最晚时刻和来源放在悬停提示。
+  const title = extraCaption && resets.scheduled
+    ? `${widgetTitle} · 额外重置（即时生效）· ${extraResetDeadline(resets.scheduled)} · 数据来自 codex-resets.com`
+    : widgetTitle;
   function startDrag(event: PointerEvent) {
     if (snapshot.locked || event.button !== 0 || event.detail > 1) return;
     void beginDrag().catch(showError);
@@ -128,7 +132,7 @@ export function Overlay() {
   }
   return <main className={`overlay-window overlay-window--${side}`} hidden={!snapshot.overlayVisible} onContextMenu={event => event.preventDefault()}>
     <div ref={ringHost} className={`overlay-widget ${snapshot.locked ? 'is-locked' : ''}`}
-      title={extraCaption ? `${widgetTitle} · ${extraCaption} · 数据来自 codex-resets.com` : widgetTitle}
+      title={title}
       onPointerDown={startDrag} onDoubleClick={() => { if (!snapshot.locked) void openDashboard().catch(showError); }}>
       <QuotaRing value={snapshot.quota?.remainingPercent} variant="overlay" stale={stale} syncFailed={syncFailed}
         caption={caption} captionTone={extraCaption ? 'extra' : 'default'} elapsedFraction={pace?.elapsedFraction} />

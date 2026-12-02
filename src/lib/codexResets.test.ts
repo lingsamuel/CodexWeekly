@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { dateTime } from './format.ts';
 import {
   extraResetCaption,
+  extraResetDeadline,
   isExtraReset,
   parseScheduledReset,
   resetTypeLabel,
@@ -74,16 +75,22 @@ test('只有即时生效的重置覆盖倒计时，备用重置券不覆盖', ()
   assert.equal(isExtraReset(null), false);
   assert.equal(resetTypeLabel('regular'), '即时生效');
   assert.equal(resetTypeLabel('banked'), '备用重置券');
-  assert.equal(extraResetCaption(reset(), now), `额外重置 · ${dateTime(later, true)}`);
+  assert.equal(extraResetCaption(reset(), now), '14小时后额外重置');
+  assert.equal(extraResetCaption(reset({ scheduledFor: Math.floor(now / 1000) + 2 * 86400 + 3 * 3600 + 3599 }), now), '2天3小时后额外重置');
+  assert.equal(extraResetCaption(reset({ scheduledFor: Math.floor(now / 1000) + 2 * 86400 }), now), '2天后额外重置');
+  assert.equal(extraResetCaption(reset({ scheduledFor: Math.floor(now / 1000) + 60 }), now), '不到1小时后额外重置');
   assert.equal(extraResetCaption(reset({ type: 'banked' }), now), undefined);
   assert.equal(extraResetCaption(null, now), undefined);
 });
 
 test('预期时刻缺失或已过时给出等待提示，不自行推算执行', () => {
-  assert.equal(scheduledTimeLabel(reset({ scheduledFor: null }), now), '时间待定');
-  assert.equal(extraResetCaption(reset({ scheduledFor: null }), now), '额外重置 · 时间待定');
-  assert.equal(scheduledTimeLabel(reset({ scheduledFor: Math.floor(now / 1000) }), now), '等待生效确认');
-  assert.equal(extraResetCaption(reset({ scheduledFor: Math.floor(now / 1000) - 1 }), now), '额外重置 · 等待生效确认');
+  assert.equal(scheduledTimeLabel(reset({ scheduledFor: null }), now), '时间待公布');
+  assert.equal(scheduledTimeLabel(reset({ scheduledFor: Math.floor(now / 1000) }), now), '等待生效');
+  assert.equal(scheduledTimeLabel(reset({ scheduledFor: later }), now), dateTime(later, true));
+  assert.equal(extraResetCaption(reset({ scheduledFor: null }), now), '额外重置时间待公布');
+  assert.equal(extraResetCaption(reset({ scheduledFor: Math.floor(now / 1000) - 1 }), now), '等待额外重置生效');
+  assert.equal(extraResetDeadline(reset()), `最晚 ${dateTime(later, true)}`);
+  assert.equal(extraResetDeadline(reset({ scheduledFor: null })), '时间待公布');
 });
 
 test('请求地址携带时间戳以避开 CDN 长缓存', () => {

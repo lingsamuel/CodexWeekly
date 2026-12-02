@@ -1,4 +1,4 @@
-import { dateTime } from './format.ts';
+import { countdownText, dateTime } from './format.ts';
 
 /** 站点把 `banked` 称为备用重置券，`regular` 是立即生效的常规重置。 */
 export type ResetType = 'regular' | 'banked';
@@ -67,13 +67,22 @@ export function isExtraReset(reset: ScheduledReset | null | undefined): reset is
 
 /** 预期时刻按本地时区显示；站点没有给出时刻时不换算、不猜测。 */
 export function scheduledTimeLabel(reset: ScheduledReset, now: number): string {
-  if (reset.scheduledFor === null) return '时间待定';
-  return reset.scheduledFor * 1000 <= now ? '等待生效确认' : dateTime(reset.scheduledFor, true);
+  if (reset.scheduledFor === null) return '时间待公布';
+  return reset.scheduledFor * 1000 <= now ? '等待生效' : dateTime(reset.scheduledFor, true);
 }
 
-/** 已安排即时重置时替换圆环倒计时，否则沿用服务返回的额度窗口倒计时。 */
+/** 悬停提示展示站点换算出的绝对最晚时刻，与圆环上的倒计时互补。 */
+export function extraResetDeadline(reset: ScheduledReset): string {
+  return reset.scheduledFor === null ? '时间待公布' : `最晚 ${dateTime(reset.scheduledFor, true)}`;
+}
+
+/** 已安排即时重置时替换圆环倒计时，并保持倒计时形态便于一眼判断还剩多久。 */
 export function extraResetCaption(reset: ScheduledReset | null | undefined, now: number): string | undefined {
-  return isExtraReset(reset) ? `额外重置 · ${scheduledTimeLabel(reset, now)}` : undefined;
+  if (!isExtraReset(reset)) return undefined;
+  if (reset.scheduledFor === null) return '额外重置时间待公布';
+  const remainingMs = reset.scheduledFor * 1000 - now;
+  // 与额度窗口倒计时共用同一换算，保持样式一致。
+  return remainingMs <= 0 ? '等待额外重置生效' : `${countdownText(remainingMs)}后额外重置`;
 }
 
 /** 演示模式固定展示一条已安排的即时重置，不发外部请求。 */
