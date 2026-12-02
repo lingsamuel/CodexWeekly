@@ -1,5 +1,12 @@
 # 版本验证记录
 
+## 0.1.15　额外重置提示（2026-12-03）
+
+- 只读接入 codex-resets.com 的 `GET /api/v1/status`，由 WebView 直接请求，CSP 仅新增该来源。真实响应解析验证：当前公告的 `scheduled_for` 为 `2026-12-03T08:00:00Z`，悬浮窗显示“额外重置 · 12/03 16:00”，与站点换算出的本地最晚时刻一致。
+- 前端 25 项单元测试通过，新增覆盖响应解析、`regular`/`banked` 判断、未来/缺失/已过三种预期时间与非法结构。浏览器回归用本地 mock 验证了覆盖胶囊与底色、时间待定、等待生效确认、读取失败沿用上次结果并恢复、`banked` 不覆盖、主面板新增区块与演示模式；发布资源在 CSP 下渲染额外重置，违规为 0，页面运行错误为 0。
+- Rust 格式检查、Windows GNU 目标 Clippy `-D warnings`、核心库 35 项、窗口几何 12 项和 Python 3 项测试通过。Windows x64 可移植包构建完成：`CodexWeekly-0.1.15-windows-x64.zip`（3,558,553 字节，SHA-256 `9823cf85aadeb6000cbcba2ba8db660c6e96a04263ccc99b38e0b21cb793e253`），包内可执行文件为 PE32+ x86-64，构建脚本按要求跳过已通过的人工测试。
+- 尚未在真实 Windows 桌面程序验证：WebView2 对 codex-resets.com 的实际请求，以及“查看公告/数据来源”经 `open_external` 打开系统浏览器。两项需实机点击验收。
+
 ## 0.1.14　复用 Codex daemon 查询周额度（2026-11-22）
 
 - 69 项自动测试、Rust 格式检查和 Windows GNU 目标 Clippy 通过。Windows x64 可移植包构建完成，ZIP 完整性、SHA-256 和可执行文件架构已核验。

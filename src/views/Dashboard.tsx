@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { demoMode, desktopMode, getHistory, listDistros, refresh, setLocked, setOverlayVisible, updateSettings } from '../lib/api';
+import { demoMode, desktopMode, getHistory, listDistros, openExternal, refresh, setLocked, setOverlayVisible, updateSettings } from '../lib/api';
+import { resetTypeLabel, scheduledTimeLabel } from '../lib/codexResets';
 import { dateTime, errorMessage, resetLabel } from '../lib/format';
 import type { HistoryPoint, Settings } from '../lib/types';
+import { codexResetsPollMinutes, useCodexResets } from '../lib/useCodexResets';
 import { useSnapshot } from '../lib/useSnapshot';
 import { Icon } from '../components/Icon';
 import { QuotaRing } from '../components/QuotaRing';
@@ -19,6 +21,10 @@ const emptyHistory: HistoryPoint[] = [];
 
 export function Dashboard() {
   const snapshot = useSnapshot();
+  const resets = useCodexResets();
+  const scheduled = resets.scheduled;
+  const resetSourceUrl = scheduled?.sourceUrl ?? null;
+  const resetState = resets.fetchedAt === null ? (resets.failed ? '暂时不可用' : '读取中') : scheduled ? '已安排' : '未安排';
   const [hours, setHours] = useState(24);
   const [historyResult, setHistoryResult] = useState<HistoryResult | null>(null);
   const [historyPending, setHistoryPending] = useState(false);
@@ -84,6 +90,9 @@ export function Dashboard() {
       : { ...current, source: 'wsl', distro: value.slice('wsl:'.length) });
   }
   const selectedDistroMissing = settings.distro && !distros.includes(settings.distro);
+  function openLink(url: string) {
+    void openExternal(url).catch(error => setActionError(errorMessage(error)));
+  }
   return <main className="dashboard">
     <header className="app-header">
       <a className="brand" href={demoMode ? '?demo=1' : '?'} aria-label="Codex Weekly 首页"><span className="brand-mark"><Icon name="leaf" size={22} /></span><span>Codex <span className="brand-light">Weekly</span></span></a>
@@ -99,6 +108,29 @@ export function Dashboard() {
       <div className="quota-summary"><QuotaRing value={snapshot.quota?.remainingPercent} stale={snapshot.status !== 'online'} /><div><span className="card-eyebrow">WEEKLY LIMIT</span><h2>本周剩余额度</h2><p>{snapshot.quota ? '7 天额度窗口' : '等待第一次成功同步'}</p><span className={`soft-label ${snapshot.status !== 'online' ? 'soft-label--muted' : ''}`}><span className="status-dot" />{snapshot.status === 'online' ? '已与 Codex 同步' : snapshot.quota ? '上次有效读数' : '尚无有效读数'}</span></div></div>
       <div className="overview-stat"><span className="stat-icon"><Icon name="clock" /></span><span className="stat-label">下一次重置</span><strong>{resetLabel(snapshot.quota?.resetsAt)}</strong><span className="stat-note">以 Codex 返回时间为准</span></div>
       <div className="overview-stat"><span className="stat-icon"><Icon name="refresh" /></span><span className="stat-label">最近同步</span><strong>{dateTime(snapshot.quota?.recordedAt, true)}</strong><span className="stat-note">每 {snapshot.settings.pollIntervalSecs} 秒自动检查</span></div>
+    </section>
+
+    <section className="panel extra-reset-panel" aria-labelledby="extra-reset-title">
+      <div className="extra-reset-head">
+        <span className="extra-reset-mark"><Icon name="refresh" size={18} /></span>
+        <div className="extra-reset-heading"><h2 id="extra-reset-title">社区追踪的额外重置</h2><p>Codex Resets 跟踪 @thsottiaux 的重置公告</p></div>
+        <span className={`extra-reset-pill ${scheduled ? 'is-scheduled' : ''}`}>{resetState}</span>
+      </div>
+      {scheduled ? <div className="extra-reset-body">
+        <div className="extra-reset-stat"><span>类型</span><strong>{resetTypeLabel(scheduled.type)}</strong></div>
+        <div className="extra-reset-stat"><span>预期时间</span><strong>{scheduledTimeLabel(scheduled, Date.now())}</strong></div>
+        <div className="extra-reset-announcement">
+          <span>公告 · {dateTime(scheduled.announcedAt, true)}</span>
+          <p title={scheduled.text}>{scheduled.text || '公告未包含正文。'}</p>
+          {resetSourceUrl && <a href={resetSourceUrl} target="_blank" rel="noreferrer" onClick={event => { event.preventDefault(); openLink(resetSourceUrl); }}>查看公告<Icon name="arrow" size={11} /></a>}
+        </div>
+      </div> : <p className="extra-reset-empty">{resets.fetchedAt === null
+        ? resets.failed ? '暂时读取不到社区数据，稍后自动重试，不影响额度记录。' : '正在读取社区数据…'
+        : '未追踪到已安排的重置。'}</p>}
+      <footer className="extra-reset-footer">
+        <span>数据来自 <a href="https://codex-resets.com" target="_blank" rel="noreferrer" onClick={event => { event.preventDefault(); openLink('https://codex-resets.com'); }}>Codex Resets</a>{resets.failed && resets.fetchedAt !== null && <em> · 上次读取失败，显示上次结果</em>}</span>
+        <span>每 {codexResetsPollMinutes} 分钟自动检查</span>
+      </footer>
     </section>
 
     <section className="panel trend-panel" aria-label="额度变化趋势">

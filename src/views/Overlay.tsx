@@ -1,7 +1,9 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { beginDrag, demoMode, desktopMode, openDashboard, setOverlayHitRegions, setTrayImage, subscribeOverlayEvent } from '../lib/api';
+import { extraResetCaption } from '../lib/codexResets';
 import { errorMessage, quotaPace, resetLabel } from '../lib/format';
+import { useCodexResets } from '../lib/useCodexResets';
 import { useOverlayDetailsWindow } from '../lib/useOverlayDetailsWindow';
 import { useSessionDetails } from '../lib/useSessionDetails';
 import type { SessionGroup } from '../lib/useSessionDetails';
@@ -16,6 +18,7 @@ const nativeInput = desktopMode && !demoMode;
 
 export function Overlay() {
   const snapshot = useSnapshot();
+  const resets = useCodexResets();
   const ringHost = useRef<HTMLDivElement>(null);
   const workingBadge = useRef<HTMLSpanElement>(null);
   const completedBadge = useRef<HTMLSpanElement>(null);
@@ -107,7 +110,11 @@ export function Overlay() {
   }, [roundedQuota, stale, snapshot.historyRevision]);
   const pace = quotaPace(snapshot.quota, now);
   const status = syncFailed ? '同步失败' : stale ? '正在连接' : pace?.label;
+  // 社区追踪到即时生效的额外重置时，优先提示它；备用重置券不影响额度窗口倒计时。
+  const extraCaption = extraResetCaption(resets.scheduled, now);
+  const caption = extraCaption ?? resetLabel(snapshot.quota?.resetsAt, 'countdown', now);
   const dragHint = snapshot.locked ? '已锁定，可从会话气泡拖动' : '拖动调整位置，双击打开面板';
+  const widgetTitle = actionError ?? snapshot.error ?? (status ? `${dragHint} · ${status}` : dragHint);
   function startDrag(event: PointerEvent) {
     if (snapshot.locked || event.button !== 0 || event.detail > 1) return;
     void beginDrag().catch(showError);
@@ -121,10 +128,10 @@ export function Overlay() {
   }
   return <main className={`overlay-window overlay-window--${side}`} hidden={!snapshot.overlayVisible} onContextMenu={event => event.preventDefault()}>
     <div ref={ringHost} className={`overlay-widget ${snapshot.locked ? 'is-locked' : ''}`}
-      title={actionError ?? snapshot.error ?? (status ? `${dragHint} · ${status}` : dragHint)}
+      title={extraCaption ? `${widgetTitle} · ${extraCaption} · 数据来自 codex-resets.com` : widgetTitle}
       onPointerDown={startDrag} onDoubleClick={() => { if (!snapshot.locked) void openDashboard().catch(showError); }}>
       <QuotaRing value={snapshot.quota?.remainingPercent} variant="overlay" stale={stale} syncFailed={syncFailed}
-        caption={resetLabel(snapshot.quota?.resetsAt, 'countdown', now)} elapsedFraction={pace?.elapsedFraction} />
+        caption={caption} captionTone={extraCaption ? 'extra' : 'default'} elapsedFraction={pace?.elapsedFraction} />
       <SessionBadge ref={workingBadge} count={workingCount} kind="working" onPointerDown={startBadgeDrag}
         onPointerEnter={() => hoverFromDom('working')} onPointerLeave={() => hoverFromDom(null)} />
       <SessionBadge ref={completedBadge} count={completedCount} kind="completed" onPointerDown={startBadgeDrag}

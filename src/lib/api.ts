@@ -8,7 +8,7 @@ export const desktopMode = isTauri();
 export const initialSnapshot: AppSnapshot = {
   sourceRevision: 0, historyRevision: 0,
   sessions: null, sessionError: null, quota: null, status: 'connecting', error: null, locked: false, overlayVisible: true,
-  settings: { source: 'wsl', distro: '', pollIntervalSecs: 60 }, version: '0.1.13',
+  settings: { source: 'wsl', distro: '', pollIntervalSecs: 60 }, version: '0.1.15',
 };
 const now = Math.floor(Date.now() / 1000);
 const demoSession = (id: string, title: string, project: string, completionId: string | null = null): SessionDetail =>
@@ -95,6 +95,11 @@ export async function beginDrag(): Promise<void> {
 }
 export async function openDashboard(): Promise<void> {
   if (!demoMode) return command('open_dashboard');
+}
+/** 桌面应用没有可用的窗口打开处理器，外部链接交给系统默认浏览器。 */
+export async function openExternal(url: string): Promise<void> {
+  if (demoMode || !desktopMode) { window.open(url, '_blank', 'noopener'); return; }
+  await command('open_external', { url });
 }
 export async function setOverlayDetails(expanded: boolean): Promise<OverlaySide> {
   return demoMode || !desktopMode ? 'right' : command('set_overlay_details', { expanded });

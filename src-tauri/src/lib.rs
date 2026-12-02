@@ -85,6 +85,7 @@ pub fn run() {
             commands::set_overlay_details,
             commands::set_overlay_hit_regions,
             commands::open_dashboard,
+            commands::open_external,
             commands::list_distros,
             commands::set_tray_image
         ])

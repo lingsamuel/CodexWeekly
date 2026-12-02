@@ -137,6 +137,53 @@ pub fn open_dashboard(app: AppHandle) -> Result<(), String> {
     windows::open_dashboard(&app)
 }
 
+/// 在系统默认浏览器中打开 Codex Resets 与公告来源链接。
+/// 桌面窗口没有可用的新窗口处理器，外部链接必须交给系统，且只允许 HTTPS 的固定站点。
+#[tauri::command]
+pub fn open_external(url: String) -> Result<(), String> {
+    let parsed = tauri::Url::parse(&url).map_err(|_| "链接格式不正确。".to_string())?;
+    let allowed = parsed.scheme() == "https"
+        && matches!(
+            parsed.host_str().unwrap_or_default(),
+            "codex-resets.com" | "www.codex-resets.com" | "x.com" | "www.x.com" | "twitter.com"
+        );
+    if !allowed {
+        return Err("只支持打开 Codex Resets 与公告来源链接。".into());
+    }
+    open_in_default_browser(&url)
+}
+
+fn open_in_default_browser(url: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |value: &str| {
+        OsStr::new(value)
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>()
+    };
+    let operation = wide("open");
+    let file = wide(url);
+    // ShellExecuteW 返回大于 32 的值才表示成功，失败时没有可靠错误码。
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        Err("未能调用系统浏览器打开链接。".into())
+    } else {
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub async fn list_distros() -> Result<Vec<String>, String> {
     source::list_distros()

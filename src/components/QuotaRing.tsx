@@ -3,12 +3,14 @@ import { percent } from '../lib/format';
 
 const dayAngles = Array.from({ length: 7 }, (_, day) => day * 360 / 7);
 
-export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFailed = false, caption = '可用额度', elapsedFraction }: {
+export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFailed = false, caption = '可用额度', captionTone = 'default', elapsedFraction }: {
   value?: number;
   variant?: 'overlay' | 'dashboard';
   stale?: boolean;
   syncFailed?: boolean;
   caption?: string;
+  /** extra 用于额外重置提示，与额度窗口倒计时区分。 */
+  captionTone?: 'default' | 'extra';
   elapsedFraction?: number;
 }) {
   const id = useId().replaceAll(':', '');
@@ -32,6 +34,6 @@ export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFai
         {elapsedFraction !== undefined && <path className="ring-pace-pointer" d="M84 16 L88 24 L84 29 L80 24 Z" transform={`rotate(${elapsedFraction * 360} 84 84)`} />}
       </g>}
     </svg>
-    <div className="ring-copy"><span className="ring-eyebrow">WEEKLY</span><div className="ring-number">{percent(safeValue)}{safeValue !== undefined && <span>%</span>}</div><span className="ring-caption">{caption}</span></div>
+    <div className="ring-copy"><span className="ring-eyebrow">WEEKLY</span><div className="ring-number">{percent(safeValue)}{safeValue !== undefined && <span>%</span>}</div><span className={`ring-caption ring-caption--${captionTone}`}>{caption}</span></div>
   </div>;
 }

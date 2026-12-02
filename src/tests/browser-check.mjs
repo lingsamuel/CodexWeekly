@@ -107,6 +107,19 @@ async function verifySessionDetails(browser) {
   const clockStart = new Date('2026-11-14T00:00:00Z');
   await page.clock.install({ time: clockStart });
   await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
+  // 社区重置数据固定用本地响应替换，回归不依赖真实网络。
+  let scheduledReset = null;
+  let resetFailure = false;
+  await page.route('https://codex-resets.com/**', route => resetFailure
+    ? route.fulfill({ status: 503, contentType: 'application/json', body: '{}' })
+    : route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: { latest_reset: null, scheduled_reset: scheduledReset, active_watch: null, stats: {} },
+        meta: { api_version: 'v1', generated_at: clockStart.toISOString() },
+      }),
+    }));
   await page.goto('http://127.0.0.1:1420/?view=overlay');
   await badge('working').waitFor();
   assert.equal(await panel.count(), 0, '首个快照只建立基准');
@@ -139,6 +152,47 @@ async function verifySessionDetails(browser) {
   await publish({ status: 'online' });
   await paceStatus.locator('span:not(.status-dot)').waitFor({ state: 'detached' });
   assert.equal(await paceStatus.textContent(), '');
+
+  const caption = page.locator('.ring-caption');
+  await publish({ status: 'online', quota: paceQuota });
+  assert.match(await caption.textContent(), /^\d+天\d+小时后重置$/, '没有已安排重置时显示额度窗口倒计时');
+  const scheduled = {
+    id: 'scheduled-1', status: 'scheduled', reset_type: 'regular',
+    announced_at: '2026-11-13T20:00:00.000Z', scheduled_for: '2026-11-14T08:00:00.000Z',
+    text: 'Tomorrow, we reset again by EOD.',
+    source: { type: 'x_post', author: 'thsottiaux', url: 'https://x.com/thsottiaux/status/1' },
+  };
+  scheduledReset = scheduled;
+  await page.clock.fastForward(600_000);
+  await page.waitForFunction(() => document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
+  assert.match(await caption.textContent(), /^额外重置 · \d{2}\/\d{2} \d{2}:\d{2}$/);
+  assert.notEqual(await caption.evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)', '额外重置使用独立底色');
+  assert.ok((await caption.boundingBox()).width < 150, '覆盖文案不超出悬浮窗');
+  assert.match(await page.locator('.overlay-widget').getAttribute('title'), /数据来自 codex-resets\.com/);
+  await page.screenshot({ path: path.join(output, 'overlay-extra-reset.png'), omitBackground: true });
+  const extraText = await caption.textContent();
+  resetFailure = true;
+  const failedResponse = page.waitForResponse(response => response.url().includes('codex-resets.com'));
+  await page.clock.fastForward(600_000);
+  await failedResponse;
+  await page.waitForTimeout(150);
+  assert.equal(await caption.textContent(), extraText, '读取失败时保留上一次成功的额外重置提示');
+  assert.ok((await caption.getAttribute('class')).includes('ring-caption--extra'));
+  resetFailure = false;
+  scheduledReset = { ...scheduled, scheduled_for: null };
+  await page.clock.fastForward(600_000);
+  await page.getByText('额外重置 · 时间待定', { exact: true }).waitFor();
+  const pendingWidth = (await caption.boundingBox()).width;
+  scheduledReset = { ...scheduled, scheduled_for: '2026-11-13T20:00:00.000Z' };
+  await page.clock.fastForward(600_000);
+  await page.getByText('额外重置 · 等待生效确认', { exact: true }).waitFor();
+  assert.ok(pendingWidth < 150 && (await caption.boundingBox()).width < 150, '缺失时间与等待生效也不超出悬浮窗');
+  await page.screenshot({ path: path.join(output, 'overlay-extra-reset-waiting.png'), omitBackground: true });
+  scheduledReset = { ...scheduled, reset_type: 'banked' };
+  await page.clock.fastForward(600_000);
+  await page.waitForFunction(() => !document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
+  assert.match(await caption.textContent(), /^\d+天\d+小时后重置$/, '备用重置券不覆盖额度窗口倒计时');
+  assert.doesNotMatch(await page.locator('.overlay-widget').getAttribute('title'), /codex-resets/);
 
   await badge('working').hover({ force: true });
   await panel.getByText('同步部署状态').waitFor({ timeout: 2000 });
@@ -294,9 +348,40 @@ async function verifySessionDetails(browser) {
   assert.deepEqual(errors, []);
   await page.close();
 }
+// 演示模式覆盖额外重置的展示，不访问真实 API。
+async function verifyExtraReset(browser) {
+  const page = await browser.newPage({ viewport: { width: 176, height: 176 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.clock.install({ time: new Date('2026-12-02T06:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-12-02T06:00:01Z'));
+  await page.goto('http://127.0.0.1:1420/?view=overlay&demo=1&extra=1');
+  const caption = page.locator('.ring-caption');
+  await page.waitForFunction(() => document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
+  assert.match(await caption.textContent(), /^额外重置 · \d{2}\/\d{2} \d{2}:\d{2}$/);
+  await page.screenshot({ path: path.join(output, 'overlay-extra-reset-demo.png'), omitBackground: true });
+
+  await page.setViewportSize({ width: 1040, height: 900 });
+  await page.goto('http://127.0.0.1:1420/?demo=1&extra=1');
+  const panel = page.getByRole('region', { name: '社区追踪的额外重置' });
+  await panel.waitFor();
+  assert.equal(await page.getByText('下一次重置', { exact: true }).count(), 1, '主面板继续显示额度窗口重置');
+  await panel.getByText('即时生效', { exact: true }).waitFor();
+  assert.match(await panel.getByText(/^\d{2}\/\d{2} \d{2}:\d{2}$/).textContent(), /^\d{2}\/\d{2} \d{2}:\d{2}$/);
+  assert.equal(await panel.getByRole('link', { name: 'Codex Resets' }).getAttribute('href'), 'https://codex-resets.com');
+  assert.equal(await panel.getByRole('link', { name: /查看公告/ }).getAttribute('href'), 'https://x.com/thsottiaux');
+  assert.match(await panel.textContent(), /Took a while longer to propagate/);
+  await page.screenshot({ path: path.join(output, 'dashboard-extra-reset.png'), fullPage: true });
+
+  await page.goto('http://127.0.0.1:1420/?demo=1');
+  await page.getByText('未追踪到已安排的重置。').waitFor();
+  assert.equal(await page.getByText('已安排', { exact: true }).count(), 0);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 // 发布页只从 dist 加载，响应头使用当前 Tauri CSP，覆盖 Vite 开发模式看不到的限制。
-async function verifyProductionCsp(browser) {
-  const repo = fileURLToPath(new URL('../../', import.meta.url));
+async function verifyProductionCsp(browser) {  const repo = fileURLToPath(new URL('../../', import.meta.url));
   const config = JSON.parse(await fs.readFile(path.join(repo, 'src-tauri/tauri.conf.json'), 'utf8'));
   const csp = config.app.security.csp;
   assert.equal(typeof csp, 'string');
@@ -371,6 +456,18 @@ async function verifyProductionCsp(browser) {
     await productionPage.getByText('等待新的额度窗口', { exact: true }).waitFor();
     assert.equal(await productionPage.locator('.ring-pace-pointer').count(), 0);
     assert.equal(await productionPage.locator('.overlay-status').textContent(), '');
+    // 演示模式下的额外重置不发起请求，同时确认发布 CSP 允许该功能正常渲染。
+    const extraPage = await context.newPage();
+    await extraPage.clock.install({ time: new Date('2026-12-02T06:00:00Z') });
+    await extraPage.clock.pauseAt(new Date('2026-12-02T06:00:01Z'));
+    const extraErrors = [];
+    extraPage.on('pageerror', error => extraErrors.push(error.message));
+    await extraPage.goto(`http://127.0.0.1:${address.port}/?view=overlay&demo=1&extra=1`);
+    await extraPage.waitForFunction(() => document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
+    assert.match(await extraPage.locator('.ring-caption').textContent(), /^额外重置 · /);
+    assert.deepEqual((await extraPage.evaluate(() => window.__trayCspProbe)).violations, []);
+    assert.deepEqual(extraErrors, []);
+    await extraPage.screenshot({ path: path.join(output, 'production-csp-overlay-extra.png'), omitBackground: true });
     return { cspViolations: probe.violations.length, automaticRgbaBytes: probe.renders.at(-1).bytes, blobsRevoked: probe.blobsRevoked };
   } finally {
     await context.close();
@@ -381,6 +478,7 @@ async function verifyProductionCsp(browser) {
 const browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
 try {
   await verifySessionDetails(browser);
+  await verifyExtraReset(browser);
   const page = await browser.newPage({ viewport: { width: 1040, height: 760 }, deviceScaleFactor: 1 });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -502,6 +600,11 @@ try {
   await page.locator('#badge-fixture .session-badge').waitFor();
   assert.equal(await page.locator('#badge-fixture .session-badge').count(), 1);
   assert.equal(await page.locator('#badge-fixture .session-badge').textContent(), '99+');
+  await page.route('https://codex-resets.com/**', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ data: { latest_reset: null, scheduled_reset: null, active_watch: null, stats: {} }, meta: { api_version: 'v1', generated_at: '' } }),
+  }));
   await page.goto('http://127.0.0.1:1420/?view=overlay');
   await page.getByRole('img', { name: 'Weekly 额度尚未同步' }).waitFor();
   assert.equal(await page.locator('.session-badge').count(), 0);
