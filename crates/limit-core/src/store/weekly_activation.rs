@@ -85,16 +85,56 @@ impl Store {
         Ok(())
     }
 
+    /// 确认窗口需要相隔至少 30 秒的原始读数。保留间隔内的手动刷新、最近可比较
+    /// 的读数及一次旧窗口证据。秒级主键使每个账号最多占用 32 行。
+    pub(super) fn record_observation(&self, quota: &ParsedQuota) -> rusqlite::Result<()> {
+        let sample = &quota.sample;
+        self.connection
+            .prepare_cached(
+                "INSERT OR REPLACE INTO weekly_observations(account_key,recorded_at,resets_at)
+                 VALUES(?1,?2,?3)",
+            )?
+            .execute(params![
+                quota.account_key,
+                sample.recorded_at,
+                sample.resets_at
+            ])?;
+        self.connection
+            .prepare_cached(
+                "DELETE FROM weekly_observations WHERE account_key=?1
+                 AND recorded_at < (SELECT MAX(recorded_at) FROM weekly_observations
+                                WHERE account_key=?1 AND recorded_at<=?2)
+                 AND recorded_at IS NOT (SELECT MAX(recorded_at) FROM weekly_observations
+                                WHERE account_key=?1 AND recorded_at<=?2
+                                  AND resets_at<=recorded_at+?3)",
+            )?
+            .execute(params![
+                quota.account_key,
+                sample.recorded_at - ACTIVATION_SAMPLE_INTERVAL,
+                WEEK_SECONDS - ACTIVATION_SAMPLE_INTERVAL
+            ])?;
+        Ok(())
+    }
+
     /// 采样成功后调用。需要两次新读数来确认重试，避免把服务更新延迟当成本轮失败。
     pub fn weekly_activation(&self, quota: &ParsedQuota) -> rusqlite::Result<ActivationDecision> {
         let account = &quota.account_key;
         let current = &quota.sample;
         let history = self.activation_attempts(account)?;
-        let previous = self.account_query(
-            "SELECT recorded_at,remaining_percent,resets_at,window_minutes FROM samples
-             WHERE account_key IN (SELECT key FROM account_history) AND recorded_at<=?2
-             ORDER BY recorded_at DESC,(account_key=(SELECT key FROM current_account)) DESC LIMIT 1",
-        )?.query_row(params![account,current.recorded_at - ACTIVATION_SAMPLE_INTERVAL], |row| sample_row(row, 0)).optional()?;
+        let previous = if current.remaining_percent == 100.0 {
+            self.account_query(
+                "SELECT recorded_at,remaining_percent,resets_at,?3 FROM weekly_readings
+                 WHERE account_key IN (SELECT key FROM account_history) AND recorded_at<=?2
+                 ORDER BY recorded_at DESC,(account_key=(SELECT key FROM current_account)) DESC LIMIT 1",
+            )?
+            .query_row(
+                params![account, current.recorded_at - ACTIVATION_SAMPLE_INTERVAL, WEEK_MINUTES],
+                |row| sample_row(row, 0),
+            )
+            .optional()?
+        } else {
+            None
+        };
 
         let stable = current.resets_at.is_some()
             && previous
@@ -138,7 +178,7 @@ impl Store {
         if history.attempts == 0 {
             let had_window = self
                 .account_query(
-                    "SELECT EXISTS(SELECT 1 FROM samples
+                    "SELECT EXISTS(SELECT 1 FROM weekly_readings
                  WHERE account_key IN (SELECT key FROM account_history) AND recorded_at<?2
                  AND (remaining_percent<100 OR resets_at<=recorded_at+?3))",
                 )?

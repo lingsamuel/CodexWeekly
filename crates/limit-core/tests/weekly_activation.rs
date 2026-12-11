@@ -179,3 +179,41 @@ fn personal_identity_migration_reuses_the_same_attempt_budget() {
         Some(2)
     );
 }
+
+#[test]
+fn a_long_full_window_keeps_reset_evidence_without_growing_history() {
+    let directory = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let db = directory.path().join("weekly.sqlite3");
+    let store = Store::open(&db).unwrap();
+    for seconds in 0..=120 {
+        observe(
+            &store,
+            "windows",
+            &quota("a", RESET + seconds, 100.0, RESET + WEEK),
+        );
+    }
+    let first = RESET + 180;
+    assert_eq!(
+        observe(&store, "windows", &rolling("a", first)),
+        ActivationDecision::CheckAgain
+    );
+    observe(&store, "windows", &rolling("a", first + 18));
+    drop(store);
+    let store = Store::open(&db).unwrap();
+    for seconds in 30..=200 {
+        assert_eq!(
+            observe(&store, "windows", &rolling("a", first + seconds)),
+            ActivationDecision::Send
+        );
+    }
+    let points = store.history("a", RESET, first + 200, 1200).unwrap();
+    assert_eq!(points.len(), 2);
+    assert_eq!(
+        points.last().unwrap().sample,
+        rolling("a", first + 200).sample
+    );
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let size = |sql| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(size("SELECT count(*) FROM samples"), 1);
+    assert!(size("SELECT count(*) FROM weekly_observations") <= 32);
+}

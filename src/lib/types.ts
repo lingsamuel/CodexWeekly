@@ -15,6 +15,7 @@ export interface QuotaSample {
 }
 export interface HistoryPoint extends QuotaSample {
   segment: string;
+  clipped?: boolean;
 }
 export type Provider = 'codex' | 'antigravity' | 'grok';
 export interface QuotaGroup {

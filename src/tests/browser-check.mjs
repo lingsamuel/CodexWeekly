@@ -584,14 +584,19 @@ try {
     const { createRoot } = clientModule.default ?? clientModule;
     const { HistoryChart } = await import('/src/components/HistoryChart.tsx');
     document.querySelector('.dashboard').style.display = 'none';
-    const container = document.createElement('section');
-    container.id = 'gap-fixture';
-    container.style.cssText = 'padding:30px;background:#fffefa;width:1040px';
-    document.body.append(container);
+    function drawHistory(id, points) {
+      const container = document.createElement('section');
+      container.id = id;
+      container.style.cssText = 'padding:30px;background:#fffefa;width:1040px';
+      document.body.append(container);
+      createRoot(container).render(React.createElement(HistoryChart, { points, hours: 24, loading: false }));
+    }
     const now = Math.floor(Date.now() / 1000);
     const offsets = [[0, 65, 'a'], [180, 65, 'a'], [240, 65, 'b'], [300, 65, 'b'], [360, 64, 'c'], [420, 64, 'd'], [540, 64, 'd'], [600, 64, 'e'], [780, 64, 'e'], [840, 64, 'f'], [960, 64, 'f'], [1200, 62, 'f'], [1440, 61, 'f'], [1500, 60, 'f'], [1560, 60, 'g'], [1740, 60, 'g']];
     const points = historyFixture ?? offsets.map(([offset, remainingPercent, segment]) => ({ recordedAt: now - 1740 + offset, remainingPercent, segment, resetsAt: now + 86400, windowMinutes: 10080 }));
-    createRoot(container).render(React.createElement(HistoryChart, { points, hours: 24, loading: false }));
+    drawHistory('gap-fixture', points);
+    drawHistory('flat-fixture', [[86400, 80], [3600, 80], [3540, 20], [60, 20]].map(([ago, remainingPercent], index) =>
+      ({ recordedAt: now - ago, remainingPercent, clipped: index === 0, segment: 'a', resetsAt: null, windowMinutes: 10080 })));
   }, historyFixture);
   await page.locator('#gap-fixture .history-line').waitFor({ state: 'attached' });
   assert.equal(await page.locator('#gap-fixture .history-line').count(), 1);
@@ -604,6 +609,18 @@ try {
   });
   assert.deepEqual(continuousCheck, { moves: 1, cubic: true, solid: true });
   await page.locator('#gap-fixture').screenshot({ path: path.join(output, 'history-continuous.png') });
+
+  // 长平台从范围左端延伸到最后一次确认。绘图裁切点不应被当成一次同步。
+  const flat = page.locator('#flat-fixture .history-chart');
+  await flat.waitFor();
+  const level = await flat.locator('.history-line').evaluate(path =>
+    [0, 400, 800].map(distance => path.getPointAtLength(distance).y));
+  assert.ok(level.every(y => Math.abs(y - level[0]) < 0.01));
+  await flat.press('Home');
+  const selected = flat.locator('circle[fill="#459b7a"]');
+  assert.ok(Number(await selected.getAttribute('cx')) > 800, 'Home 跳到首个真实采样');
+  await flat.hover({ position: { x: 45, y: 30 } });
+  assert.ok(Number(await selected.getAttribute('cx')) > 800, '悬停不选择裁切点');
 
   await page.setViewportSize({ width: 176, height: 176 });
   await page.goto('http://127.0.0.1:1420/?view=overlay&demo=1');

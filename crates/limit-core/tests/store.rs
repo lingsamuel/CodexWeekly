@@ -229,3 +229,127 @@ fn editing_poll_interval_does_not_reinterpret_old_history() {
     assert_ne!(before[0].segment, before[1].segment);
     assert_eq!(before[1].segment, after[1].segment);
 }
+
+#[test]
+fn equal_readings_keep_real_endpoints_across_refreshes_and_range_limits() {
+    let store = Store::memory().unwrap();
+    for t in (100..=700).step_by(60) {
+        store
+            .record_for_source("windows", &quota("a", t, 72.25, 1000 + t % 7), false)
+            .unwrap();
+    }
+    let latest = store.latest().unwrap().unwrap();
+    assert_eq!(latest.sample.recorded_at, 700);
+    assert_eq!(
+        latest.sample,
+        store.latest_for_source("windows").unwrap().unwrap().sample
+    );
+    let points = store.history("a", 0, 800, 1200).unwrap();
+    assert_eq!(points.len(), 2);
+    assert_eq!(points[0].sample, quota("a", 100, 72.25, 1002).sample);
+    assert_eq!(points[1].sample, latest.sample);
+    assert_eq!(points[0].segment, points[1].segment);
+
+    store.record(&quota("a", 760, 72.24, 1000)).unwrap();
+    store.prune(400).unwrap();
+    let points = store.history("a", 450, 800, 1200).unwrap();
+    assert_eq!(
+        points
+            .iter()
+            .map(|p| (p.sample.recorded_at, p.sample.remaining_percent))
+            .collect::<Vec<_>>(),
+        [(450, 72.25), (700, 72.25), (760, 72.24)]
+    );
+    assert!(points[0].clipped);
+    assert!(!points[1].clipped);
+    let inside = store.history("a", 450, 550, 1200).unwrap();
+    assert_eq!(
+        inside
+            .iter()
+            .map(|p| p.sample.recorded_at)
+            .collect::<Vec<_>>(),
+        [450, 550]
+    );
+    assert!(inside.iter().all(|p| p.clipped));
+    assert!(store.history("a", 701, 759, 1200).unwrap().is_empty());
+    store.prune(701).unwrap();
+    assert_eq!(store.history("a", 0, 800, 1200).unwrap().len(), 1);
+}
+
+#[test]
+fn same_value_keeps_disconnect_gap_account_and_window_boundaries() {
+    let store = Store::memory().unwrap();
+    for t in [100, 160, 220, 280, 340] {
+        store.record(&quota("a", t, 80.0, 1000)).unwrap();
+    }
+    store
+        .record_with_boundary(&quota("a", 400, 80.0, 1000), true)
+        .unwrap();
+    store.record(&quota("a", 800, 80.0, 1000)).unwrap();
+    store.record(&quota("b", 810, 80.0, 1000)).unwrap();
+    store.record(&quota("a", 820, 80.0, 1000)).unwrap();
+    let mut changed = quota("a", 830, 80.0, 1000);
+    changed.sample.window_minutes = 300;
+    store.record(&changed).unwrap();
+    let points = store.history("a", 0, 900, 1200).unwrap();
+    assert_eq!(
+        points
+            .iter()
+            .map(|p| p.sample.recorded_at)
+            .collect::<Vec<_>>(),
+        [100, 340, 400, 800, 820, 830]
+    );
+    assert_eq!(points[0].segment, points[1].segment);
+    assert!(points[1..].windows(2).all(|p| p[0].segment != p[1].segment));
+}
+
+#[test]
+fn legacy_database_compacts_once_and_keeps_the_pending_window() {
+    use limit_core::store::ActivationDecision;
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = dir.path().join("weekly.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE samples(account_key TEXT,recorded_at INTEGER,remaining_percent REAL,
+             resets_at INTEGER,window_minutes INTEGER,segment_start INTEGER,poll_interval_secs INTEGER,
+             PRIMARY KEY(account_key,recorded_at));
+         INSERT INTO samples VALUES
+           ('a',100,80.1,1000,10080,100,60),
+           ('a',160,80.1,1000,10080,100,60),
+           ('a',220,80.1,1001,10080,220,60),
+           ('a',280,80.1,1001,10080,280,60),
+           ('a',340,80.1,1001,10080,280,60),
+           ('a',400,80.1,1001,10080,280,60),
+           ('a',460,100,605260,10080,460,60),
+           ('a',520,100,605320,10080,520,60),
+           ('a',580,100,605380,10080,580,60);
+         CREATE TABLE weekly_activation(account_key TEXT PRIMARY KEY,attempts INTEGER,attempted_at INTEGER,warned INTEGER);
+         INSERT INTO weekly_activation VALUES ('a',1,521,0);",
+    ).unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let store = Store::open(&path).unwrap();
+        let points = store.history("a", 0, 600, 1200).unwrap();
+        assert_eq!(
+            points
+                .iter()
+                .map(|p| p.sample.recorded_at)
+                .collect::<Vec<_>>(),
+            [100, 220, 280, 400, 460, 580]
+        );
+        assert_ne!(points[1].segment, points[2].segment);
+        let last = store.latest().unwrap().unwrap();
+        assert_eq!(last.sample, quota("a", 580, 100.0, 605380).sample);
+        assert_eq!(
+            store.weekly_activation(&last).unwrap(),
+            ActivationDecision::CheckAgain
+        );
+    }
+    let store = Store::open(&path).unwrap();
+    let fresh = quota("a", 610, 100.0, 605410);
+    store.record(&fresh).unwrap();
+    assert_eq!(
+        store.reserve_weekly_activation(&fresh, 611).unwrap(),
+        Some(2)
+    );
+}

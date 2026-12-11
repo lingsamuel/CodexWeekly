@@ -6,6 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{path::Path, time::Duration};
 
+mod samples;
 mod weekly_activation;
 pub use weekly_activation::{is_rolling_estimate, ActivationDecision, ACTIVATION_SAMPLE_INTERVAL};
 
@@ -29,6 +30,7 @@ pub struct HistoryPoint {
     #[serde(flatten)]
     pub sample: QuotaSample,
     pub segment: String,
+    pub clipped: bool,
 }
 
 impl Store {
@@ -43,14 +45,6 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(2))?;
         connection.execute_batch(
             "PRAGMA journal_mode=WAL;
-             CREATE TABLE IF NOT EXISTS samples (
-               account_key TEXT NOT NULL, recorded_at INTEGER NOT NULL,
-               remaining_percent REAL NOT NULL CHECK(remaining_percent BETWEEN 0 AND 100),
-               resets_at INTEGER, window_minutes INTEGER NOT NULL,
-               segment_start INTEGER NOT NULL, poll_interval_secs INTEGER NOT NULL,
-               PRIMARY KEY(account_key, recorded_at)
-             );
-             CREATE INDEX IF NOT EXISTS samples_time ON samples(recorded_at);
              CREATE TABLE IF NOT EXISTS source_latest (
                source_key TEXT PRIMARY KEY NOT NULL, account_key TEXT NOT NULL,
                recorded_at INTEGER NOT NULL, remaining_percent REAL NOT NULL,
@@ -66,7 +60,9 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS preferences (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);"
         )?;
-        Ok(Self { connection })
+        let store = Self { connection };
+        store.initialize_samples()?;
+        Ok(store)
     }
 
     pub fn record(&self, quota: &ParsedQuota) -> rusqlite::Result<()> {
@@ -78,43 +74,19 @@ impl Store {
         quota: &ParsedQuota,
         disconnected: bool,
     ) -> rusqlite::Result<()> {
-        let disconnected = disconnected
-            || self
-                .latest()?
-                .is_some_and(|last| last.account_key != quota.account_key);
-        let previous = self.connection.query_row(
-            "SELECT recorded_at,remaining_percent,resets_at,window_minutes,segment_start,poll_interval_secs
-             FROM samples WHERE account_key=?1 AND recorded_at<=?2 ORDER BY recorded_at DESC LIMIT 1",
-            params![quota.account_key,quota.sample.recorded_at],
-            |row| Ok((sample_row(row,0)?,row.get::<_,i64>(4)?,row.get::<_,i64>(5)?)),
-        ).optional()?;
-        let current = &quota.sample;
-        let segment_start = match previous {
-            Some((ref sample, start, interval))
-                if !disconnected
-                    && current.resets_at == sample.resets_at
-                    && current.recorded_at - sample.recorded_at <= (interval * 3).max(180)
-                    && !(current.resets_at.is_none()
-                        && current.remaining_percent > sample.remaining_percent) =>
-            {
-                start
-            }
-            _ => current.recorded_at,
-        };
-        let interval = self.preferences()?.settings.poll_interval_secs as i64;
-        self.connection.execute(
-            "INSERT INTO samples(account_key,recorded_at,remaining_percent,resets_at,window_minutes,segment_start,poll_interval_secs)
-             VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(account_key,recorded_at) DO UPDATE SET
-             remaining_percent=excluded.remaining_percent,resets_at=excluded.resets_at,window_minutes=excluded.window_minutes,
-             segment_start=excluded.segment_start,poll_interval_secs=excluded.poll_interval_secs",
-            params![quota.account_key,quota.sample.recorded_at,quota.sample.remaining_percent,quota.sample.resets_at,quota.sample.window_minutes,segment_start,interval],
+        let transaction = self.connection.unchecked_transaction()?;
+        self.record_sample(
+            quota,
+            disconnected,
+            self.preferences()?.settings.poll_interval_secs as i64,
         )?;
-        Ok(())
+        transaction.commit()
     }
 
+    /// 最后一次确认时间可能晚于该余量的首次出现时间。
     pub fn latest(&self) -> rusqlite::Result<Option<ParsedQuota>> {
         self.connection.query_row(
-            "SELECT account_key,recorded_at,remaining_percent,resets_at,window_minutes FROM samples ORDER BY recorded_at DESC,rowid DESC LIMIT 1",
+            "SELECT account_key,last_at,remaining_percent,last_resets_at,window_minutes FROM samples ORDER BY recorded_at DESC,rowid DESC LIMIT 1",
             [], quota_row,
         ).optional()
     }
@@ -127,7 +99,11 @@ impl Store {
         disconnected: bool,
     ) -> rusqlite::Result<()> {
         let transaction = self.connection.unchecked_transaction()?;
-        self.record_with_boundary(quota, disconnected)?;
+        self.record_sample(
+            quota,
+            disconnected,
+            self.preferences()?.settings.poll_interval_secs as i64,
+        )?;
         if let Some(email_key) = &quota.personal_email_key {
             transaction.execute(
                 "INSERT INTO personal_account_links(email_key,account_key) VALUES(?1,?2) ON CONFLICT DO NOTHING",
@@ -152,6 +128,7 @@ impl Store {
         ).optional()
     }
 
+    /// 读取查询范围内的首尾点。与范围相交但端点在范围外时，标记绘图用的裁切点。
     pub fn history(
         &self,
         account: &str,
@@ -159,16 +136,30 @@ impl Store {
         until: i64,
         max_points: usize,
     ) -> rusqlite::Result<Vec<HistoryPoint>> {
+        if since > until {
+            return Ok(Vec::new());
+        }
+        // 同一时刻优先使用真实读数，再按已确认身份、写入顺序消除重复。
         let mut statement = self.account_query(
-            "SELECT recorded_at,remaining_percent,resets_at,window_minutes,segment_start FROM samples
-             WHERE account_key IN (SELECT key FROM account_history) AND recorded_at>=?2 AND recorded_at<=?3
-             ORDER BY recorded_at,(account_key=(SELECT key FROM current_account)) DESC,rowid DESC",
+            ", spans AS (
+               SELECT *, rowid AS id FROM samples WHERE account_key IN (SELECT key FROM account_history)
+               AND last_at>=?2 AND recorded_at<=?3
+             ), endpoints AS (
+               SELECT MAX(recorded_at,?2) AS at, remaining_percent, resets_at, window_minutes,
+                      segment_start, recorded_at<?2 AS clipped, account_key, id FROM spans
+               UNION ALL
+               SELECT MIN(last_at,?3), remaining_percent, last_resets_at, window_minutes,
+                      segment_start, last_at>?3, account_key, id FROM spans WHERE last_at>recorded_at
+             )
+             SELECT at,remaining_percent,resets_at,window_minutes,segment_start,clipped FROM endpoints
+             ORDER BY at,clipped,(account_key=(SELECT key FROM current_account)) DESC,id DESC",
         )?;
         let mut points = statement
             .query_map(params![account, since, until], |row| {
                 Ok(HistoryPoint {
                     sample: sample_row(row, 0)?,
                     segment: row.get::<_, i64>(4)?.to_string(),
+                    clipped: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -185,7 +176,14 @@ impl Store {
 
     pub fn prune(&self, before: i64) -> rusqlite::Result<()> {
         let transaction = self.connection.unchecked_transaction()?;
-        transaction.execute("DELETE FROM samples WHERE recorded_at<?1", [before])?;
+        transaction.execute(
+            "DELETE FROM samples WHERE recorded_at<?1 AND last_at<?1",
+            [before],
+        )?;
+        transaction.execute(
+            "DELETE FROM weekly_observations WHERE recorded_at<?1",
+            [before],
+        )?;
         transaction.execute("DELETE FROM source_latest WHERE recorded_at<?1", [before])?;
         transaction.commit()
     }
