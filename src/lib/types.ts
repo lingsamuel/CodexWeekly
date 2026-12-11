@@ -3,6 +3,9 @@ export interface Settings {
   distro: string;
   pollIntervalSecs: number;
   autoStartWeeklyWindow: boolean;
+  antigravityEnabled: boolean;
+  antigravityPool: string;
+  grokEnabled: boolean;
 }
 export interface QuotaSample {
   recordedAt: number;
@@ -12,6 +15,18 @@ export interface QuotaSample {
 }
 export interface HistoryPoint extends QuotaSample {
   segment: string;
+}
+export type Provider = 'codex' | 'antigravity' | 'grok';
+export interface QuotaGroup {
+  id: string;
+  name: string;
+  windows: QuotaSample[];
+}
+export interface SubscriptionSnapshot {
+  provider: Exclude<Provider, 'codex'>;
+  groups: QuotaGroup[];
+  status: AppSnapshot['status'];
+  error: string | null;
 }
 export type SessionKind = 'working' | 'completed';
 export interface SessionDetail {
@@ -30,7 +45,8 @@ export interface SessionCounts {
   unreadCompletedDetails: SessionDetail[] | null;
 }
 export type OverlaySide = 'left' | 'right';
-export type OverlayTarget = SessionKind | 'details';
+export type SessionTarget = SessionKind | 'details';
+export type OverlayTarget = SessionTarget | Provider;
 export interface OverlayHitRegion {
   target: OverlayTarget;
   x: number;
@@ -44,6 +60,8 @@ export interface AppSnapshot {
   sessions: SessionCounts | null;
   sessionError: string | null;
   quota: QuotaSample | null;
+  codexShort: QuotaSample | null;
+  subscriptions: SubscriptionSnapshot[];
   status: 'connecting' | 'online' | 'offline';
   error: string | null;
   locked: boolean;

@@ -15,6 +15,9 @@ pub struct Settings {
     pub distro: String,
     pub poll_interval_secs: u64,
     pub auto_start_weekly_window: bool,
+    pub antigravity_enabled: bool,
+    pub antigravity_pool: String,
+    pub grok_enabled: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +27,9 @@ impl Default for Settings {
             distro: String::new(),
             poll_interval_secs: 60,
             auto_start_weekly_window: true,
+            antigravity_enabled: false,
+            antigravity_pool: String::new(),
+            grok_enabled: false,
         }
     }
 }

@@ -91,7 +91,7 @@ pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     .and_then(|snapshot| windows::set_visible(app, !snapshot.overlay_visible)),
                 "completion_sound" => toggle_completion_sound(app),
                 "refresh" => {
-                    app.state::<AppState>().refresh.notify_one();
+                    crate::commands::refresh(app.state::<AppState>());
                     Ok(())
                 }
                 "quit" => {
@@ -141,20 +141,5 @@ pub fn sync(app: &AppHandle, snapshot: &AppSnapshot) {
         let _ = controls
             .completion_sound
             .set_checked(snapshot.completion_sound);
-    }
-    if let Some(tray) = app.tray_by_id("main") {
-        let tooltip = match &snapshot.quota {
-            Some(quota) => format!(
-                "Codex Weekly · 剩余 {:.0}%{}",
-                quota.remaining_percent,
-                if snapshot.status == "online" {
-                    ""
-                } else {
-                    " · 数据待更新"
-                }
-            ),
-            None => "Codex Weekly · 等待额度数据".into(),
-        };
-        let _ = tray.set_tooltip(Some(tooltip));
     }
 }

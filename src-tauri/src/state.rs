@@ -1,4 +1,4 @@
-use crate::{daemon::Daemon, source::CodexSource};
+use crate::{daemon::Daemon, source::CodexSource, subscriptions::SubscriptionSnapshot};
 use limit_core::{
     activity::SessionCounts,
     quota::{ParsedQuota, QuotaSample},
@@ -16,6 +16,7 @@ pub struct AppState {
     pub refresh: Notify,
     pub activity_refresh: Notify,
     pub source_changed: watch::Sender<()>,
+    pub subscription_refresh: watch::Sender<()>,
     pub shutdown: Notify,
 }
 
@@ -26,6 +27,8 @@ pub struct AppData {
     pub source_revision: u64,
     pub history_revision: u64,
     pub quota: Option<ParsedQuota>,
+    pub codex_short: Option<QuotaSample>,
+    pub subscriptions: [SubscriptionSnapshot; 2],
     pub status: &'static str,
     pub error: Option<String>,
     pub next_sample_starts_segment: bool,
@@ -50,6 +53,8 @@ pub struct AppSnapshot {
     pub source_revision: u64,
     pub history_revision: u64,
     pub quota: Option<QuotaSample>,
+    pub codex_short: Option<QuotaSample>,
+    pub subscriptions: Vec<SubscriptionSnapshot>,
     pub status: &'static str,
     pub error: Option<String>,
     pub locked: bool,
@@ -84,6 +89,7 @@ impl AppState {
                     .flatten()
             });
             data.sessions = None;
+            data.codex_short = None;
             data.session_error = None;
             data.activation = None;
             data.status = "connecting";
@@ -101,6 +107,13 @@ impl AppState {
             source_revision: data.source_revision,
             history_revision: data.history_revision,
             quota: data.quota.as_ref().map(|quota| quota.sample.clone()),
+            codex_short: data.codex_short.clone(),
+            subscriptions: data
+                .subscriptions
+                .iter()
+                .filter(|item| item.enabled(&data.preferences.settings))
+                .cloned()
+                .collect(),
             status: data.status,
             error: data.error.clone(),
             locked: data.preferences.locked,

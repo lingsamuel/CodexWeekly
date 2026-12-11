@@ -22,6 +22,7 @@
 - **完成提示音**：检测到新的红色气泡完成项时，后台播放内置的短提示音。每批刷新最多响一声，同一会话的同一轮只提醒一次，悬浮窗隐藏时也有效。默认开启，右键托盘可切换“任务完成提示音”，设置会保存。关闭期间已检测到的完成项，重新开启后不会补响。刷新前就已被标为已读的结果不会触发声音。
 - **会话详情**：悬停气泡会动画展开列表，按 Project 展示会话标题。两种状态同时展开时，同一 Project 共用一个标题，条目用蓝色和红色标出状态。鼠标移入列表可继续查看，按住任一气泡的左键可拖动整个悬浮窗。刷新检测到新增工作中会话或未读结果时，对应列表自动展开 8 秒；继续有新增时重新计时，悬停时保持展开。
 - **设置**：在「Codex 来源」中选择「Windows 本机」「WSL · 系统默认发行版」或已安装的 WSL 发行版，设置 30～3600 秒刷新间隔，再保存。默认每 60 秒采样。Windows 本机可以独立使用。
+- **多订阅轮播**：在连接设置启用 Antigravity 或 Grok 后，同一个主圆环每 12 秒轮播一次。其他订阅以品牌角标在左上角纵排，悬停可以查余量和重置时间。[多订阅使用说明](manual/subscription-rotation.md)
 - **关闭**：关闭主面板释放该 WebView，圆环与托盘继续运行；右键托盘选择“退出”才结束程序。
 
 ## 额度和历史
@@ -75,7 +76,7 @@ cargo clippy -p limit-core -- -D warnings
 python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-网页预览：`npm run dev` 后访问 `http://127.0.0.1:1420/?demo=1`；悬浮窗预览用 `?view=overlay&demo=1`；额外重置预览用 `?demo=1&extra=1`。只有显式 `demo=1` 使用演示数据；普通浏览器无法访问本地额度，不会自动生成假数据。
+网页预览：`npm run dev` 后访问 `http://127.0.0.1:1420/?demo=1`；悬浮窗预览用 `?view=overlay&demo=1`；额外重置预览用 `?demo=1&extra=1`；多订阅悬浮窗预览用 `?view=overlay&demo=1&subscriptions=1`。只有显式 `demo=1` 使用演示数据；普通浏览器无法访问本地额度，不会自动生成假数据。
 
 Windows 桌面开发（安装 Visual Studio C++ 工具、Rust MSVC 和 WebView2）：`npm run tauri -- dev`。`custom-protocol` 特性用于发布内嵌网页资源，由 Tauri CLI 的 build 或本仓库发布脚本启用。直接使用 Cargo 发布构建时必须显式加 `--features custom-protocol`；开发服务器不是发布依赖。
 

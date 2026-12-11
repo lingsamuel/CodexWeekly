@@ -61,9 +61,13 @@ def load_shell_environment():
 
 
 def locate_codex():
-    found = shutil.which("codex")
+    return [locate_cli("codex", (".local/bin", ".cargo/bin")), "app-server", "--listen", "stdio://"]
+
+
+def locate_cli(name, paths):
+    found = shutil.which(name)
     if found:
-        return [found, "app-server", "--listen", "stdio://"]
+        return found
     # wsl.exe --exec 不加载交互 shell；NVM 安装的 Node 通常不在默认 PATH 中。
     roots = [pathlib.Path.home() / ".nvm" / "versions" / "node"]
     if os.environ.get("NVM_DIR"):
@@ -71,16 +75,18 @@ def locate_codex():
     candidates = []
     for root in roots:
         if root.is_dir():
-            candidates.extend(root.glob("*/bin/codex"))
+            candidates.extend(root.glob(f"*/bin/{name}"))
     candidates.sort(key=lambda item: item.stat().st_mtime, reverse=True)
     for executable in candidates:
         if executable.is_file() and os.access(executable, os.X_OK):
             os.environ["PATH"] = str(executable.parent) + os.pathsep + os.environ.get("PATH", "")
-            return [str(executable), "app-server", "--listen", "stdio://"]
-    for executable in [pathlib.Path.home() / ".local/bin/codex", pathlib.Path.home() / ".cargo/bin/codex"]:
+            return str(executable)
+    for directory in paths:
+        executable = pathlib.Path.home() / directory / name
         if executable.is_file() and os.access(executable, os.X_OK):
-            return [str(executable), "app-server", "--listen", "stdio://"]
-    raise BridgeError("此 WSL 发行版中未找到 Codex CLI。请安装 Codex 并沿用已有的 ChatGPT 登录。")
+            return str(executable)
+    label = {"codex": "Codex", "agy": "Antigravity", "grok": "Grok"}[name]
+    raise BridgeError(f"此 WSL 发行版中未找到 {label} CLI。请确认已安装且可从终端启动。")
 
 
 def relay_quota_stdio(command):
@@ -135,6 +141,10 @@ def main():
     try:
         if '--restore-shell-environment' in sys.argv:
             load_shell_environment()
+        if '--antigravity-usage' in sys.argv:
+            return relay_quota_stdio([locate_cli("agy", (".local/bin",)), "usage", "--json"])
+        if '--grok-usage' in sys.argv:
+            return relay_quota_stdio([locate_cli("grok", (".local/bin", ".grok/bin")), "usage", "--json"])
         command = locate_codex()
         if '--daemon-proxy' in sys.argv:
             # 代理保持原始 WebSocket 字节；关闭时既有 daemon 继续运行。

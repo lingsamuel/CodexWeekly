@@ -45,6 +45,9 @@ enum Target {
     Working,
     Completed,
     Details,
+    Codex,
+    Antigravity,
+    Grok,
 }
 
 #[derive(Deserialize)]

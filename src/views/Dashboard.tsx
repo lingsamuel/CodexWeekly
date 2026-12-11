@@ -6,6 +6,7 @@ import { dateTime, errorMessage, resetLabel } from '../lib/format';
 import type { HistoryPoint, Settings } from '../lib/types';
 import { codexResetsPollMinutes, useCodexResets } from '../lib/useCodexResets';
 import { useSnapshot } from '../lib/useSnapshot';
+import { displayedQuotas, providerNames, quotaReadout, quotaStatus } from '../lib/subscriptions';
 import { Icon } from '../components/Icon';
 import { QuotaRing } from '../components/QuotaRing';
 import { HistoryChart } from '../components/HistoryChart';
@@ -38,7 +39,12 @@ export function Dashboard() {
   const dirty = settings.source !== snapshot.settings.source
     || (settings.source === 'wsl' && settings.distro !== snapshot.settings.distro)
     || settings.pollIntervalSecs !== snapshot.settings.pollIntervalSecs
-    || settings.autoStartWeeklyWindow !== snapshot.settings.autoStartWeeklyWindow;
+    || settings.autoStartWeeklyWindow !== snapshot.settings.autoStartWeeklyWindow
+    || settings.antigravityEnabled !== snapshot.settings.antigravityEnabled
+    || settings.antigravityPool !== snapshot.settings.antigravityPool
+    || settings.grokEnabled !== snapshot.settings.grokEnabled;
+  const subscriptions = displayedQuotas(snapshot).slice(1);
+  const antigravityGroups = snapshot.subscriptions?.find(item => item.provider === 'antigravity')?.groups ?? [];
   const activation = snapshot.settings.autoStartWeeklyWindow ? snapshot.activation : null;
   const activationMessage = activation?.state === 'checking' ? '正在确认周额度重置时间是否仍在后移。'
     : activation?.state === 'ready' ? '周额度窗口已启动。'
@@ -62,7 +68,8 @@ export function Dashboard() {
     : '请确认所选 WSL 发行版可启动，且其中的 Codex 已登录，再点击“立即刷新”。';
 
   useEffect(() => { setSettings(snapshot.settings); }, [snapshot.settings.source, snapshot.settings.distro,
-    snapshot.settings.pollIntervalSecs, snapshot.settings.autoStartWeeklyWindow]);
+    snapshot.settings.pollIntervalSecs, snapshot.settings.autoStartWeeklyWindow,
+    snapshot.settings.antigravityEnabled, snapshot.settings.antigravityPool, snapshot.settings.grokEnabled]);
   useEffect(() => {
     if (!available || recordedAt === undefined) { setHistoryPending(false); return; }
     let active = true;
@@ -150,6 +157,15 @@ export function Dashboard() {
       <div className="chart-footer"><span><span className="tiny-dot" />{demoMode ? '演示数据 · 平滑趋势曲线' : '真实采样 · 平滑趋势曲线'}</span><span>时间均为本地时间</span></div>
     </section>
 
+    {subscriptions.length > 0 && <section className="panel subscriptions-panel" aria-labelledby="subscriptions-title">
+      <h2 id="subscriptions-title">其他订阅额度</h2>
+      {subscriptions.map(quota => <div className="subscription-row" key={quota.provider}>
+        <div><strong>{providerNames[quota.provider]}</strong>{quota.groupName && <span>{quota.groupName}</span>}</div>
+        <div>{quota.short && <span>{quotaReadout(quota.short)}</span>}{quota.primary && <span>{quotaReadout(quota.primary)}</span>}</div>
+        <div><strong>{quotaStatus(quota.status)}</strong>{quota.error && <span>{quota.error}</span>}</div>
+      </div>)}
+    </section>}
+
     <section className="panel settings-panel" aria-labelledby="settings-title">
       <div className="settings-intro"><span className="settings-icon"><Icon name="settings" size={19} /></span><div><h2 id="settings-title">连接设置</h2><p>{settings.source === 'wsl' && distroError ? distroError : '复用所选实例中的 Codex 登录'}</p></div></div>
       <form className="settings-form" onSubmit={save}>
@@ -170,6 +186,27 @@ export function Dashboard() {
           <span>重置后自动启动周额度窗口</span>
         </label>
         {activationMessage && <p className="activation-message" role="status">{activationMessage}</p>}
+        <fieldset className="subscription-settings">
+          <legend>悬浮窗轮播 · 系统默认 WSL</legend>
+          <label className="activation-setting"><input type="checkbox" checked={settings.antigravityEnabled ?? false}
+            disabled={!available || busy === 'save'} onChange={event => setSettings(current => ({ ...current, antigravityEnabled: event.target.checked }))} />
+            <span>显示 Antigravity 额度</span>
+          </label>
+          {settings.antigravityEnabled && (antigravityGroups.length > 1 || settings.antigravityPool) && <label className="field quota-pool-field">
+            <span>Antigravity 模型组</span>
+            <select value={settings.antigravityPool} disabled={!available || busy === 'save'}
+              onChange={event => setSettings(current => ({ ...current, antigravityPool: event.target.value }))}>
+              <option value="">默认（优先 Gemini Models）</option>
+              {settings.antigravityPool && !antigravityGroups.some(group => group.id === settings.antigravityPool)
+                && <option value={settings.antigravityPool}>{settings.antigravityPool}（当前不可用）</option>}
+              {antigravityGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+            </select>
+          </label>}
+          <label className="activation-setting"><input type="checkbox" checked={settings.grokEnabled ?? false}
+            disabled={!available || busy === 'save'} onChange={event => setSettings(current => ({ ...current, grokEnabled: event.target.checked }))} />
+            <span>显示 Grok 额度</span>
+          </label>
+        </fieldset>
       </form>
     </section>
 

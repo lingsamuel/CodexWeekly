@@ -326,6 +326,20 @@ async function verifySessionDetails(browser) {
   assert.equal(await panel.getByText('验证新会话').count(), 1);
   assert.equal(await panel.getByText('悬停时新增回执').count(), 1, '悬停过程中新增的分类在计时结束后仍保持展开');
 
+  const antigravity = {
+    provider: 'antigravity', groups: [{ id: 'gemini', name: 'Gemini Models', windows: [paceQuota] }],
+    status: 'offline', error: '连接失败',
+  };
+  await emit('overlay-region-hover', null);
+  await publish({ subscriptions: [antigravity] });
+  const quotaBadge = page.locator('.quota-badge--antigravity');
+  await quotaBadge.waitFor();
+  assert.ok((await regions()).some(region => region.target === 'antigravity'));
+  await emit('overlay-region-hover', 'antigravity');
+  await page.getByRole('tooltip').getByText('同步失败 · 上次读数').waitFor();
+  await emit('overlay-region-hover', null);
+  await page.getByRole('tooltip').waitFor({ state: 'detached' });
+
   await page.setViewportSize({ width: 1040, height: 760 });
   await page.goto('http://127.0.0.1:1420/');
   const source = page.getByLabel('Codex 来源');
@@ -396,6 +410,46 @@ async function verifyExtraReset(browser) {
   assert.equal(await page.getByText('已安排', { exact: true }).count(), 0);
   assert.deepEqual(errors, []);
   await page.close();
+}
+
+async function verifySubscriptionRotation(browser) {
+  const page = await browser.newPage({ viewport: { width: 176, height: 176 }, deviceScaleFactor: 1 });
+  try {
+    await page.route('https://codex-resets.com/**', route => route.abort());
+    await page.clock.install();
+    await page.goto('http://127.0.0.1:1420/?view=overlay&demo=1&subscriptions=1');
+    const front = page.locator('.ring-eyebrow');
+    const agy = page.locator('.quota-badge--antigravity');
+    const grok = page.locator('.quota-badge--grok');
+    await agy.waitFor();
+    assert.equal(await front.textContent(), 'Codex');
+    assert.equal(await agy.locator('.quota-badge-track').count(), 2);
+    assert.equal(await grok.locator('.quota-badge-track').count(), 1);
+    const agyBox = await agy.boundingBox();
+    const grokBox = await grok.boundingBox();
+    assert.equal(agyBox.width, 28);
+    assert.equal(agyBox.x, grokBox.x);
+    assert.ok(agyBox.y + agyBox.height < grokBox.y);
+    assert.equal(await page.locator('.overlay-widget').evaluate(element => element.getBoundingClientRect().width), 168);
+    assert.ok(await page.locator('.quota-badge img').evaluateAll(images => images.every(image => image.complete && image.naturalWidth > 0)));
+    await page.screenshot({ path: path.join(output, 'subscription-overlay-100-percent.png'), omitBackground: true });
+    await agy.hover();
+    await page.getByRole('tooltip').getByText(/5 小时 39%/).waitFor();
+    await page.clock.fastForward(13_000);
+    assert.equal(await front.textContent(), 'Codex', '查看角标详情时暂停轮播');
+    await page.mouse.move(123, 78);
+    await page.getByRole('tooltip').waitFor({ state: 'detached' });
+    await page.clock.fastForward(12_100);
+    await page.getByRole('img', { name: 'Antigravity 剩余 95%' }).waitFor();
+    assert.equal(await page.locator('.quota-badge--codex .quota-badge-track').count(), 2);
+    await page.clock.fastForward(12_100);
+    await page.getByRole('img', { name: 'Grok 剩余 82%' }).waitFor();
+    assert.equal(await page.locator('.session-badge').count(), 2);
+    await page.clock.fastForward(12_100);
+    await page.getByRole('img', { name: 'Codex 剩余 73%' }).waitFor();
+  } finally {
+    await page.close();
+  }
 }
 
 // 发布页只从 dist 加载，响应头使用当前 Tauri CSP，覆盖 Vite 开发模式看不到的限制。
@@ -496,6 +550,7 @@ async function verifyProductionCsp(browser) {  const repo = fileURLToPath(new UR
 const browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
 try {
   await verifySessionDetails(browser);
+  await verifySubscriptionRotation(browser);
   await verifyExtraReset(browser);
   const page = await browser.newPage({ viewport: { width: 1040, height: 760 }, deviceScaleFactor: 1 });
   const errors = [];

@@ -5,8 +5,8 @@ use crate::{
     weekly_activation,
 };
 use limit_core::{
-    quota::ParsedQuota,
-    quota_rpc::{read_quota, read_quota_with_rpc},
+    quota::{ParsedQuota, QuotaSample},
+    quota_rpc::{read_windows, read_windows_with_rpc},
     store::{is_rolling_estimate, ActivationDecision, ACTIVATION_SAMPLE_INTERVAL},
     weekly_activation_rpc::ActivationOutcome,
 };
@@ -18,24 +18,26 @@ pub(crate) async fn fetch(
     daemon: &Daemon,
     source: &CodexSource,
     revision: u64,
-) -> Result<(ParsedQuota, &'static str), String> {
+) -> Result<(ParsedQuota, Option<QuotaSample>, &'static str), String> {
     // 连不上 daemon 或无法验证周额度时，沿用独立进程查询，额度与会话故障各自处理。
     let preferred = tokio::time::timeout(
         Duration::from_secs(12),
-        read_quota_with_rpc(
+        read_windows_with_rpc(
             |request| daemon.rpc(source, revision, request),
             source.cache_key(),
             now,
         ),
     )
     .await;
-    if let Ok(Ok(quota)) = preferred {
-        return Ok((quota, "daemon"));
+    if let Ok(Ok((quota, short))) = preferred {
+        return Ok((quota, short, "daemon"));
     }
-    fetch_stdio(source).await.map(|quota| (quota, "stdio"))
+    fetch_stdio(source)
+        .await
+        .map(|(quota, short)| (quota, short, "stdio"))
 }
 
-async fn fetch_stdio(source: &CodexSource) -> Result<ParsedQuota, String> {
+async fn fetch_stdio(source: &CodexSource) -> Result<(ParsedQuota, Option<QuotaSample>), String> {
     let mut child = source
         .app_server(AppServerMode::Quota)
         .await?
@@ -45,7 +47,7 @@ async fn fetch_stdio(source: &CodexSource) -> Result<ParsedQuota, String> {
     let mut reader = BufReader::new(child.stdout.take().ok_or("无法读取 Codex 输出。")?);
     let result = tokio::time::timeout(
         Duration::from_secs(25),
-        read_quota(&mut reader, &mut writer, source.cache_key(), now),
+        read_windows(&mut reader, &mut writer, source.cache_key(), now),
     )
     .await
     .unwrap_or_else(|_| Err("读取 Codex 额度超时，请检查所选实例的网络。".into()));
@@ -90,7 +92,7 @@ pub fn start(app: AppHandle) {
             }
             let result = match source {
                 Ok(source) => tokio::select! {
-                    result = fetch(&state.daemon, &source, revision) => result.map(|(quota, _)| (source, quota)),
+                    result = fetch(&state.daemon, &source, revision) => result.map(|(quota, short, _)| (source, quota, short)),
                     _ = source_changed.changed() => continue,
                     _ = state.shutdown.notified() => return,
                 },
@@ -102,11 +104,12 @@ pub fn start(app: AppHandle) {
                     continue;
                 }
                 match result {
-                    Ok((source, quota)) => {
+                    Ok((source, quota, short)) => {
                         let decision = record_quota(&mut data, &source, &quota);
                         let candidate =
                             (decision == ActivationDecision::Send).then(|| (source, quota.clone()));
                         data.quota = Some(quota);
+                        data.codex_short = short;
                         (decision, candidate)
                     }
                     Err(error) => {

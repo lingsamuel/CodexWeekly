@@ -1,4 +1,4 @@
-use crate::quota::{hash_account_id, parse_quota, ParsedQuota};
+use crate::quota::{hash_account_id, parse_quota_windows, ParsedQuota, QuotaSample};
 use serde_json::{json, Value};
 use std::{future::Future, time::Duration};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -79,16 +79,38 @@ pub async fn read_quota(
     source_key: &str,
     recorded_at: impl FnOnce() -> i64,
 ) -> Result<ParsedQuota, String> {
+    read_windows(reader, writer, source_key, recorded_at)
+        .await
+        .map(|(weekly, _)| weekly)
+}
+
+/// 为同一次采集读取周窗口和可选的五小时窗口。
+pub async fn read_windows(
+    reader: &mut (impl AsyncBufRead + Unpin + Send),
+    writer: &mut (impl AsyncWrite + Unpin + Send),
+    source_key: &str,
+    recorded_at: impl FnOnce() -> i64,
+) -> Result<(ParsedQuota, Option<QuotaSample>), String> {
     let mut rpc = StdioRpc::initialize(reader, writer).await?;
-    read_quota_with_rpc(&mut rpc, source_key, recorded_at).await
+    read_windows_with_rpc(&mut rpc, source_key, recorded_at).await
 }
 
 /// 通过已完成初始化的连接读取额度与账号，供不同传输共用同一套历史归属规则。
 pub async fn read_quota_with_rpc(
-    mut rpc: impl QuotaRpc,
+    rpc: impl QuotaRpc,
     source_key: &str,
     recorded_at: impl FnOnce() -> i64,
 ) -> Result<ParsedQuota, String> {
+    read_windows_with_rpc(rpc, source_key, recorded_at)
+        .await
+        .map(|(weekly, _)| weekly)
+}
+
+pub async fn read_windows_with_rpc(
+    mut rpc: impl QuotaRpc,
+    source_key: &str,
+    recorded_at: impl FnOnce() -> i64,
+) -> Result<(ParsedQuota, Option<QuotaSample>), String> {
     let mut limits = rpc
         .request(json!({"method":"account/rateLimits/read"}))
         .await?;
@@ -128,12 +150,13 @@ pub async fn read_quota_with_rpc(
             };
         }
     }
-    let mut quota = parse_quota(&limits, recorded_at()).map_err(|error| error.to_string())?;
+    let (mut quota, short) =
+        parse_quota_windows(&limits, recorded_at()).map_err(|error| error.to_string())?;
     // 同时核对账号路由与额度 ID，避免在两个读取之间切换账号时错误关联邮箱。
     if personal && routing_id.is_some() && routing_id == quota_id.as_deref() {
         quota.personal_email_key = email.map(hash_account_id);
     }
-    Ok(quota)
+    Ok((quota, short))
 }
 
 fn identity<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

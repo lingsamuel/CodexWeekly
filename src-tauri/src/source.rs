@@ -33,9 +33,13 @@ impl CodexSource {
         if settings.source == SourceKind::Windows {
             return Ok(Self::Windows);
         }
+        Self::resolve_wsl(&settings.distro)
+    }
+
+    pub fn resolve_wsl(distro: &str) -> Result<Self, String> {
         let registry = wsl_registry()?.ok_or("Windows 未安装 WSL 发行版。")?;
         let entries = registered_distros(&registry);
-        let selected = if settings.distro.is_empty() {
+        let selected = if distro.is_empty() {
             let default: String = registry
                 .get_value("DefaultDistribution")
                 .map_err(|_| "WSL 尚未设置默认发行版。")?;
@@ -45,11 +49,11 @@ impl CodexSource {
         } else {
             entries
                 .iter()
-                .find(|(_, distro)| distro == &settings.distro)
+                .find(|(_, name)| name == distro)
                 .or_else(|| {
                     entries
                         .iter()
-                        .find(|(_, distro)| distro.eq_ignore_ascii_case(&settings.distro))
+                        .find(|(_, name)| name.eq_ignore_ascii_case(distro))
                 })
                 .cloned()
         };
@@ -88,19 +92,7 @@ impl CodexSource {
                 command
             }
             Self::Wsl { distro, .. } => {
-                let mut command = hidden_command("wsl.exe");
-                command.args([
-                    "--distribution",
-                    distro,
-                    "--cd",
-                    "~",
-                    "--exec",
-                    "python3",
-                    "-u",
-                    "-c",
-                    BRIDGE,
-                    "--restore-shell-environment",
-                ]);
+                let mut command = wsl_bridge(distro);
                 if matches!(mode, AppServerMode::DaemonProxy) {
                     command.arg("--daemon-proxy");
                 }
@@ -125,6 +117,23 @@ impl CodexSource {
             Self::Wsl { .. } => "无法启动 WSL Codex，请检查所选发行版与 Python 3。",
         }
     }
+}
+
+pub(crate) fn wsl_bridge(distro: &str) -> Command {
+    let mut command = hidden_command("wsl.exe");
+    command.args([
+        "--distribution",
+        distro,
+        "--cd",
+        "~",
+        "--exec",
+        "python3",
+        "-u",
+        "-c",
+        BRIDGE,
+        "--restore-shell-environment",
+    ]);
+    command
 }
 
 pub fn list_distros() -> Result<Vec<String>, String> {

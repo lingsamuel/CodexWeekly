@@ -8,8 +8,9 @@ export const desktopMode = isTauri();
 export const initialSnapshot: AppSnapshot = {
   sourceRevision: 0, historyRevision: 0,
   sessions: null, sessionError: null, quota: null, status: 'connecting', error: null, locked: false, overlayVisible: true,
-  activation: null,
-  settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true }, version: '0.1.16',
+  activation: null, codexShort: null, subscriptions: [],
+  settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true,
+    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.17',
 };
 const now = Math.floor(Date.now() / 1000);
 const demoSession = (id: string, title: string, project: string, completionId: string | null = null): SessionDetail =>
@@ -29,6 +30,17 @@ let demoSnapshot: AppSnapshot = {
   sessions: { working: workingDetails.length, unreadCompleted: unreadCompletedDetails.length, observedAt: now, workingDetails, unreadCompletedDetails },
   quota: { recordedAt: now, remainingPercent: 73, resetsAt: now + 60 * 60 * 24 * 3, windowMinutes: 10080 },
 };
+if (demoMode && params.get('subscriptions') === '1') {
+  const weekly = demoSnapshot.quota!;
+  const short = { ...weekly, remainingPercent: 61, resetsAt: now + 2 * 3600, windowMinutes: 300 };
+  demoSnapshot = { ...demoSnapshot, codexShort: short, settings: { ...demoSnapshot.settings,
+    antigravityEnabled: true, grokEnabled: true }, subscriptions: [
+    { provider: 'antigravity', status: 'online', error: null, groups: [{ id: 'gemini', name: 'Gemini Models',
+      windows: [{ ...weekly, remainingPercent: 95 }, { ...short, remainingPercent: 39 }] }] },
+    { provider: 'grok', status: 'online', error: null, groups: [{ id: 'plan', name: '周额度',
+      windows: [{ ...weekly, remainingPercent: 82 }] }] },
+  ] };
+}
 const demoListeners = new Set<(snapshot: AppSnapshot) => void>();
 function publishDemo(): AppSnapshot {
   demoListeners.forEach(listener => listener(demoSnapshot));
@@ -119,7 +131,7 @@ export function subscribeOverlayEvent<K extends keyof OverlayEvents>(name: K, ca
 }
 
 /** 浏览器与演示模式只做离屏验证，不向桌面托盘写入。 */
-export async function setTrayImage(rgba: Uint8ClampedArray, revision: number): Promise<void> {
+export async function setTrayImage(rgba: Uint8ClampedArray, revision: number, tooltip: string): Promise<void> {
   if (demoMode || !desktopMode) return;
-  await command('set_tray_image', { rgba: Array.from(rgba), revision });
+  await command('set_tray_image', { rgba: Array.from(rgba), revision, tooltip });
 }

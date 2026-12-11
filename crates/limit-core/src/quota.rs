@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub const WEEK_MINUTES: u32 = 7 * 24 * 60;
+pub const FIVE_HOUR_MINUTES: u32 = 5 * 60;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +33,13 @@ pub enum QuotaError {
 }
 
 pub fn parse_quota(response: &Value, recorded_at: i64) -> Result<ParsedQuota, QuotaError> {
+    parse_quota_windows(response, recorded_at).map(|(weekly, _)| weekly)
+}
+
+pub(crate) fn parse_quota_windows(
+    response: &Value,
+    recorded_at: i64,
+) -> Result<(ParsedQuota, Option<QuotaSample>), QuotaError> {
     let bucket = response
         .get("rateLimitsByLimitId")
         .and_then(|buckets| buckets.get("codex"))
@@ -48,13 +56,49 @@ pub fn parse_quota(response: &Value, recorded_at: i64) -> Result<ParsedQuota, Qu
         .ok_or(QuotaError::MissingWeekly)?;
 
     // 订阅类型不同，周窗口可以出现在 primary 或 secondary；不依赖字段位置。
-    let window = ["primary", "secondary"]
-        .into_iter()
-        .filter_map(|key| bucket.get(key))
-        .find(|window| {
-            window.get("windowDurationMins").and_then(Value::as_u64) == Some(WEEK_MINUTES as u64)
-        })
-        .ok_or(QuotaError::MissingWeekly)?;
+    let window = |minutes| {
+        ["primary", "secondary"]
+            .into_iter()
+            .filter_map(|key| bucket.get(key))
+            .find(|window| {
+                window.get("windowDurationMins").and_then(Value::as_u64) == Some(u64::from(minutes))
+            })
+    };
+    let weekly = parse_window(
+        window(WEEK_MINUTES).ok_or(QuotaError::MissingWeekly)?,
+        WEEK_MINUTES,
+        recorded_at,
+    )?;
+    let short = window(FIVE_HOUR_MINUTES)
+        .and_then(|window| parse_window(window, FIVE_HOUR_MINUTES, recorded_at).ok());
+    let account_key = match response.get("accountKey").and_then(Value::as_str) {
+        Some(key) if key.len() == 64 && key.bytes().all(|ch| ch.is_ascii_hexdigit()) => {
+            key.to_string()
+        }
+        _ => {
+            let id = response
+                .get("accountId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or(QuotaError::MissingIdentity)?;
+            hash_account_id(id)
+        }
+    };
+    Ok((
+        ParsedQuota {
+            account_key,
+            personal_email_key: None,
+            sample: weekly,
+        },
+        short,
+    ))
+}
+
+fn parse_window(
+    window: &Value,
+    window_minutes: u32,
+    recorded_at: i64,
+) -> Result<QuotaSample, QuotaError> {
     let used = window
         .get("usedPercent")
         .and_then(Value::as_f64)
@@ -71,28 +115,11 @@ pub fn parse_quota(response: &Value, recorded_at: i64) -> Result<ParsedQuota, Qu
                 .ok_or(QuotaError::InvalidWindow)?,
         ),
     };
-    let account_key = match response.get("accountKey").and_then(Value::as_str) {
-        Some(key) if key.len() == 64 && key.bytes().all(|ch| ch.is_ascii_hexdigit()) => {
-            key.to_string()
-        }
-        _ => {
-            let id = response
-                .get("accountId")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .ok_or(QuotaError::MissingIdentity)?;
-            hash_account_id(id)
-        }
-    };
-    Ok(ParsedQuota {
-        account_key,
-        personal_email_key: None,
-        sample: QuotaSample {
-            recorded_at,
-            remaining_percent: 100.0 - used,
-            resets_at,
-            window_minutes: WEEK_MINUTES,
-        },
+    Ok(QuotaSample {
+        recorded_at,
+        remaining_percent: 100.0 - used,
+        resets_at,
+        window_minutes,
     })
 }
 

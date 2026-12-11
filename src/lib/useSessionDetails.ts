@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { OverlayTarget, SessionCounts, SessionDetail, SessionKind } from './types';
+import type { SessionTarget, SessionCounts, SessionDetail, SessionKind } from './types';
 
 const kinds = ['working', 'completed'] as const;
 const AUTO_OPEN_MS = 8_000;
@@ -14,7 +14,7 @@ export function useSessionDetails(sessions: SessionCounts | null, visible: boole
   const previous = useRef({ sourceRevision, known: {} as Partial<Record<SessionKind, Set<string>>> });
   const automaticTimer = useRef<number>(undefined);
   const hoverTimer = useRef<number>(undefined);
-  const hoverTarget = useRef<OverlayTarget | null>(null);
+  const hoverTarget = useRef<SessionTarget | null>(null);
   const [automatic, setAutomatic] = useState(NO_KINDS);
   const [hovered, setHovered] = useState(NO_KINDS);
 
@@ -64,7 +64,7 @@ export function useSessionDetails(sessions: SessionCounts | null, visible: boole
     });
   }, [sessions, visible, sourceRevision, automatic, hovered]);
 
-  function hover(target: OverlayTarget | null, crossesRing: boolean) {
+  function hover(target: SessionTarget | null, crossesRing: boolean) {
     if (!visible) return;
     hoverTarget.current = target;
     window.clearTimeout(hoverTimer.current);

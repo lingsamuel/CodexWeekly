@@ -9,6 +9,7 @@ mod overlay_input;
 mod overlay_recovery;
 mod source;
 mod state;
+mod subscriptions;
 mod tray;
 mod weekly_activation;
 mod windows;
@@ -54,12 +55,37 @@ pub fn run() {
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
     if let Some(path) = argument(&arguments, "--diagnose") {
+        if let Some(provider) = argument(&arguments, "--provider") {
+            let result = tauri::async_runtime::block_on(async {
+                let provider = match provider {
+                    "antigravity" => subscriptions::Provider::Antigravity,
+                    "grok" => subscriptions::Provider::Grok,
+                    _ => return Err("诊断的 --provider 应为 antigravity 或 grok。".into()),
+                };
+                let CodexSource::Wsl { distro, .. } = CodexSource::resolve_wsl("")? else {
+                    unreachable!("订阅诊断只解析默认 WSL 发行版");
+                };
+                subscriptions::fetch(provider, &distro).await
+            });
+            let output = match &result {
+                Ok(groups) => {
+                    serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"ok":true,"groups":groups})
+                }
+                Err(error) => {
+                    serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"ok":false,"error":error})
+                }
+            };
+            if std::fs::write(path, serde_json::to_vec_pretty(&output).unwrap()).is_err() {
+                std::process::exit(2);
+            }
+            std::process::exit(if result.is_ok() { 0 } else { 1 });
+        }
         let result = tauri::async_runtime::block_on(async {
             collector::fetch(&Daemon::default(), &diagnostic_source(&arguments)?, 0).await
         });
         let output = match &result {
-            Ok((quota, transport)) => {
-                serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"ok":true,"transport":transport,"quota":quota.sample})
+            Ok((quota, short, transport)) => {
+                serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"ok":true,"transport":transport,"quota":quota.sample,"shortQuota":short})
             }
             Err(error) => {
                 serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"ok":false,"error":error})
@@ -106,6 +132,8 @@ pub fn run() {
                     source_revision: 0,
                     history_revision: 0,
                     quota: None,
+                    codex_short: None,
+                    subscriptions: subscriptions::initial_snapshots(),
                     status: "connecting",
                     error: None,
                     next_sample_starts_segment: true,
@@ -116,6 +144,7 @@ pub fn run() {
                 refresh: tokio::sync::Notify::new(),
                 activity_refresh: tokio::sync::Notify::new(),
                 source_changed: tokio::sync::watch::channel(()).0,
+                subscription_refresh: tokio::sync::watch::channel(()).0,
                 shutdown: tokio::sync::Notify::new(),
             };
             {
@@ -129,6 +158,7 @@ pub fn run() {
                 windows::open_dashboard(app.handle())?;
             }
             collector::start(app.handle().clone());
+            subscriptions::start(app.handle().clone());
             activity::start(app.handle().clone(), started_at);
             Ok(())
         })

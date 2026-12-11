@@ -70,6 +70,7 @@ pub fn update_settings(
         state.refresh.notify_one();
         state.activity_refresh.notify_one();
     }
+    state.subscription_refresh.send_replace(());
     broadcast(&app);
     state.snapshot()
 }
@@ -77,6 +78,7 @@ pub fn update_settings(
 #[tauri::command]
 pub fn refresh(state: State<'_, AppState>) {
     state.refresh.notify_one();
+    state.subscription_refresh.send_replace(());
 }
 
 #[tauri::command]
@@ -193,6 +195,7 @@ pub async fn list_distros() -> Result<Vec<String>, String> {
 pub fn set_tray_image(
     rgba: Vec<u8>,
     revision: u64,
+    tooltip: String,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -204,5 +207,6 @@ pub fn set_tray_image(
     }
     let tray = app.tray_by_id("main").ok_or("托盘尚未创建。")?;
     tray.set_icon(Some(tauri::image::Image::new_owned(rgba, 64, 64)))
+        .and_then(|_| tray.set_tooltip(Some(tooltip)))
         .map_err(|_| "更新托盘余量图标失败。".into())
 }
