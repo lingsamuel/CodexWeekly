@@ -53,15 +53,25 @@ test('均匀用量指针按已过时间移动，窗口到期后等待有效重�
   assert.equal(quotaPace(null, now), undefined);
 });
 
-test('公告时刻固定在当前窗口刻度内，超出窗口或不再是未来时刻时隐藏', () => {
+test('提前重置的节奏与周节奏共用起点，各自按剩余周期移动和判断用量', () => {
   const day = 86400;
-  const sample = { recordedAt: now / 1000, remainingPercent: 70, windowMinutes: 10080, resetsAt: resetAfter(6 * day) };
-  const marker = resetAfter(day);
-  assert.equal(quotaPace(sample, now, marker)?.markerFraction, 2 / 7);
-  assert.equal(quotaPace(sample, now + day * 1000 / 2, marker)?.markerFraction, 2 / 7);
-  assert.equal(quotaPace(sample, now + day * 1000, marker)?.markerFraction, undefined);
-  assert.equal(quotaPace(sample, now, resetAfter(6 * day + 1))?.markerFraction, undefined);
-  const futureWindow = { ...sample, resetsAt: resetAfter(8 * day) };
-  assert.equal(quotaPace(futureWindow, now, marker)?.markerFraction, 0);
-  assert.equal(quotaPace(futureWindow, now, marker - 1)?.markerFraction, undefined);
+  const sample = { recordedAt: now / 1000, remainingPercent: 50, windowMinutes: 10080, resetsAt: resetAfter(5 * day) };
+  const extraReset = resetAfter(day);
+  const pace = quotaPace(sample, now, extraReset);
+  assert.equal(pace?.elapsedFraction, 2 / 7);
+  assert.equal(pace?.label, '用量稍快');
+  assert.deepEqual(pace?.extra, { elapsedFraction: 2 / 3, label: '用量稍慢' });
+  assert.equal(quotaPace(sample, now + day * 1000 / 2, extraReset)?.extra?.elapsedFraction, 5 / 6);
+  assert.equal(quotaPace(sample, (sample.resetsAt - 7 * day) * 1000, extraReset)?.extra?.elapsedFraction, 0);
+  assert.equal(quotaPace(sample, now + day * 1000, extraReset)?.extra, undefined);
+  assert.equal(quotaPace(sample, now, sample.resetsAt)?.extra, undefined);
+  assert.equal(quotaPace(sample, now, sample.resetsAt + 1)?.extra, undefined);
+});
+
+test('缺少周窗口时间时从余量和额外重置倒计时换算每小时额度', () => {
+  const sample = { recordedAt: now / 1000, remainingPercent: 48, windowMinutes: 10080, resetsAt: null };
+  const extraReset = resetAfter(24 * 3600);
+  assert.deepEqual(quotaPace(sample, now, extraReset), { extraHourlyBudget: 2 });
+  assert.deepEqual(quotaPace(sample, now + 12 * 3600_000, extraReset), { extraHourlyBudget: 4 });
+  assert.equal(quotaPace(sample, extraReset * 1000, extraReset), undefined);
 });

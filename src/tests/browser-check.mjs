@@ -176,7 +176,9 @@ async function verifySessionDetails(browser) {
   await page.waitForFunction(() => document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
   const extraTransform = await extraPointer.getAttribute('transform');
   const extraRotation = Number(extraTransform.match(/rotate\(([^ ]+)/)[1]);
-  assert.ok(Math.abs(extraRotation - (24 + 8) * 360 / (7 * 24)) < .01, '额外重置指向站点预期时刻在周刻度上的位置');
+  const hoursIntoWeek = 24 + (await page.evaluate(() => Date.now()) - clockStart.getTime()) / 3600_000;
+  assert.ok(Math.abs(extraRotation - hoursIntoWeek * 360 / (24 + 8)) < .01, '琥珀色指针按提前重置后的窗口推进');
+  await paceStatus.getByText('用量稍慢', { exact: true }).waitFor();
   const paceTransform = await pointer.getAttribute('transform');
   assert.match(await caption.textContent(), /^(\d+天)?\d+小时后额外重置$/, '覆盖时保持倒计时形态');
   assert.notEqual(await caption.evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)', '额外重置使用独立底色');
@@ -193,8 +195,14 @@ async function verifySessionDetails(browser) {
   await page.waitForTimeout(150);
   assert.equal(await caption.textContent(), extraText, '读取失败时保留上一次成功的额外重置提示');
   assert.ok((await caption.getAttribute('class')).includes('ring-caption--extra'));
-  assert.equal(await extraPointer.getAttribute('transform'), extraTransform, '额外重置时刻在周刻度上的位置固定');
+  const movedExtraRotation = Number((await extraPointer.getAttribute('transform')).match(/rotate\(([^ ]+)/)[1]);
+  assert.ok(Math.abs(movedExtraRotation - extraRotation - (10 / 60) * 360 / (24 + 8)) < .01, '读取失败时琥珀色指针沿用公告时间并继续移动');
   assert.notEqual(await pointer.getAttribute('transform'), paceTransform, '绿色指针继续随当前时间移动');
+  await publish({ quota: { ...paceQuota, resetsAt: null } });
+  await extraPointer.waitFor({ state: 'detached' });
+  assert.match(await page.locator('.overlay-widget').getAttribute('title'), /每小时可用约 9\.1 个百分点/);
+  await publish({ quota: paceQuota });
+  await extraPointer.waitFor();
   resetFailure = false;
   scheduledReset = { ...scheduled, scheduled_for: null };
   await page.clock.fastForward(600_000);
