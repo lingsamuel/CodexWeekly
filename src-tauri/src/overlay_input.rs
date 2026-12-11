@@ -26,11 +26,11 @@ use windows_sys::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
                 GetSystemMetrics, GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW,
                 RegisterClassW, SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-                ShowWindow, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, LWA_ALPHA, MA_NOACTIVATE,
-                SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-                WM_CANCELMODE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-                WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                ShowWindow, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, LWA_ALPHA,
+                MA_NOACTIVATE, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+                SWP_SHOWWINDOW, SW_HIDE, WM_CANCELMODE, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETCURSOR,
+                WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -48,6 +48,12 @@ enum Target {
     Codex,
     Antigravity,
     Grok,
+}
+
+impl Target {
+    fn is_provider(self) -> bool {
+        matches!(self, Self::Codex | Self::Antigravity | Self::Grok)
+    }
 }
 
 #[derive(Deserialize)]
@@ -98,6 +104,7 @@ struct InputWindow {
     regions: RefCell<Vec<HitRegion>>,
     physical_regions: RefCell<Vec<PhysicalRegion>>,
     hovered: Cell<Option<Target>>,
+    pressed_provider: Cell<Option<Target>>,
     tracking_mouse: Cell<bool>,
     drag: Cell<Option<PointerDrag>>,
 }
@@ -154,6 +161,7 @@ pub fn install(app: &AppHandle, overlay: &WebviewWindow, enabled: bool) -> Resul
                 regions: RefCell::default(),
                 physical_regions: RefCell::default(),
                 hovered: Cell::default(),
+                pressed_provider: Cell::default(),
                 tracking_mouse: Cell::default(),
                 drag: Cell::default(),
             })))
@@ -261,6 +269,7 @@ impl InputWindow {
 
     fn hide(&self) {
         self.stop_drag(false);
+        self.pressed_provider.set(None);
         self.set_hover(None);
         self.tracking_mouse.set(false);
         unsafe { ShowWindow(self.hwnd, SW_HIDE) };
@@ -436,6 +445,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSELEAVE => {
             input.tracking_mouse.set(false);
+            input.pressed_provider.set(None);
             if input.drag.get().is_none() {
                 input.set_hover(None);
             }
@@ -443,19 +453,41 @@ unsafe extern "system" fn window_proc(
         WM_SETCURSOR => {
             let cursor = match input.target_under_cursor() {
                 Some(Target::Working | Target::Completed) => IDC_SIZEALL,
+                Some(target) if target.is_provider() => IDC_HAND,
                 _ => IDC_ARROW,
             };
             SetCursor(LoadCursorW(null_mut(), cursor));
             return 1;
         }
         WM_LBUTTONDOWN => {
-            if matches!(mouse_target(), Some(Target::Working | Target::Completed)) {
+            let target = mouse_target();
+            input
+                .pressed_provider
+                .set(target.filter(|target| target.is_provider()));
+            if matches!(target, Some(Target::Working | Target::Completed)) {
                 input.start_drag();
+            } else {
+                input.track_mouse();
             }
         }
-        WM_LBUTTONUP => input.update_drag(),
+        WM_LBUTTONUP => {
+            input.update_drag();
+            if let Some(target) = input
+                .pressed_provider
+                .take()
+                .filter(|target| Some(*target) == mouse_target())
+            {
+                // 按下和抬起都必须命中同一订阅，切换时不激活悬浮窗。
+                let _ = input
+                    .app
+                    .emit_to("overlay", "overlay-provider-select", target);
+            }
+        }
         WM_TIMER if wparam == DRAG_TIMER => input.update_drag(),
-        WM_CANCELMODE => input.stop_drag(false),
+        WM_CANCELMODE => {
+            input.pressed_provider.set(None);
+            input.stop_drag(false);
+        }
         WM_MOUSEWHEEL => {
             if input.target_under_cursor() == Some(Target::Details) {
                 let u = ((wparam >> 16) as i16) as f64;

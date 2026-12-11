@@ -359,6 +359,40 @@ async function verifySessionDetails(browser) {
   await emit('overlay-region-hover', null);
   await page.getByRole('tooltip').waitFor({ state: 'detached' });
 
+  const grok = {
+    provider: 'grok', groups: [{ id: 'plan', name: '周额度', windows: [paceQuota] }],
+    status: 'online', error: null,
+  };
+  const front = page.locator('.overlay-widget .ring-eyebrow');
+  await page.clock.fastForward(12_100);
+  assert.equal(await front.textContent(), 'Codex', '有离线缓存的订阅仍留在后台');
+  await publish({ subscriptions: [antigravity, { ...grok, status: 'connecting' }] });
+  await page.locator('.quota-badge--grok').waitFor();
+  await page.clock.fastForward(12_100);
+  assert.equal(await front.textContent(), 'Codex', '连接中的订阅还未加入轮播');
+  await publish({ subscriptions: [antigravity, grok] });
+  await page.locator('.quota-badge--grok.quota-badge--online').waitFor();
+  await page.clock.fastForward(12_100);
+  await page.getByRole('img', { name: 'Grok 剩余 70%' }).waitFor();
+
+  await publish({ subscriptions: [antigravity, { ...grok, status: 'offline' }] });
+  await page.getByRole('img', { name: 'Codex 剩余 70%' }).waitFor();
+  await publish({ status: 'offline' });
+  await paceStatus.getByText('同步失败', { exact: true }).waitFor();
+  await page.clock.fastForward(25_000);
+  assert.equal(await front.textContent(), 'Codex', '全部失联时显示 Codex 缓存');
+  await publish({ status: 'online', subscriptions: [antigravity, grok] });
+  await page.locator('.quota-badge--grok.quota-badge--online').waitFor();
+  assert.equal(await front.textContent(), 'Codex', '恢复的来源从下一轮重新加入');
+  await page.clock.fastForward(12_100);
+  await page.getByRole('img', { name: 'Grok 剩余 70%' }).waitFor();
+  await emit('overlay-provider-select', 'antigravity');
+  await page.getByRole('img', { name: 'Antigravity 剩余 70%' }).waitFor();
+  await paceStatus.getByText('同步失败', { exact: true }).waitFor();
+  await page.clock.fastForward(12_100);
+  await page.getByRole('img', { name: 'Codex 剩余 70%' }).waitFor();
+  await publish({ subscriptions: [] });
+
   await page.setViewportSize({ width: 1040, height: 760 });
   await page.goto('http://127.0.0.1:1420/');
   const source = page.getByLabel('Codex 来源');
@@ -471,6 +505,11 @@ async function verifySubscriptionRotation(browser) {
     await page.clock.fastForward(12_100);
     await page.getByRole('img', { name: 'Codex 剩余 73%' }).waitFor();
     await extraPointer.waitFor();
+    await page.getByRole('button', { name: /Grok.*82%/ }).click();
+    await page.getByRole('img', { name: 'Grok 剩余 82%' }).waitFor();
+    assert.equal(await grok.count(), 0, '点击的品牌已从后台进入主圆环');
+    assert.equal(await page.locator('.quota-badge--codex').count(), 1);
+    assert.equal(await extraPointer.count(), 0, '切到其他订阅时移除 Codex 的额外重置指针');
   } finally {
     await page.close();
   }

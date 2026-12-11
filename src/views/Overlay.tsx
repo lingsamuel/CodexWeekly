@@ -29,10 +29,15 @@ export function Overlay() {
   const detailsRegion = useRef<HTMLElement>(null);
   const detailsScroll = useRef<HTMLDivElement>(null);
   const lastHitRegions = useRef('');
-  const [selectedProvider, setSelectedProvider] = useState<Provider>('codex');
+  const [selection, setSelection] = useState<{ provider: Provider; manual: boolean }>({ provider: 'codex', manual: false });
   const [hoveredBadge, setHoveredBadge] = useState<Provider | null>(null);
   const quotas = displayedQuotas(snapshot);
-  const front = quotas.find(quota => quota.provider === selectedProvider) ?? quotas[0];
+  const rotation = quotas.filter(quota => quota.status === 'online' && quota.primary !== null);
+  const front = (selection.manual ? quotas : rotation).find(quota => quota.provider === selection.provider)
+    ?? rotation[0] ?? quotas[0];
+  const rotationKey = rotation.map(quota => quota.provider).join(',');
+  const frontReady = rotation.includes(front);
+  const canRotate = rotation.length > 1 || (rotation.length === 1 && !frontReady);
   const back = quotas.filter(quota => quota.provider !== front.provider);
   const backgroundKey = back.map(quota => quota.provider).join(',');
   const paused = back.some(quota => quota.provider === hoveredBadge);
@@ -53,14 +58,24 @@ export function Overlay() {
   const completedCount = snapshot.sessions?.unreadCompleted;
   const [now, setNow] = useState(Date.now);
   const rotate = useEffectEvent(() => {
-    const index = quotas.indexOf(front);
-    setSelectedProvider(quotas[(index + 1) % quotas.length].provider);
+    if (!canRotate) return;
+    const index = rotation.indexOf(front);
+    setSelection({ provider: rotation[(index + 1) % rotation.length].provider, manual: false });
   });
   useEffect(() => {
-    if (!snapshot.overlayVisible || !backgroundKey || paused) return;
+    if (front.provider !== selection.provider || (selection.manual && frontReady)) {
+      // 当前来源失联时记住实际显示的来源，恢复同步后从下一轮重新加入。
+      setSelection({ provider: front.provider, manual: false });
+      return;
+    }
+    if (!snapshot.overlayVisible || !canRotate || paused) return;
     const clock = window.setTimeout(rotate, ROTATION_MS);
     return () => window.clearTimeout(clock);
-  }, [front.provider, backgroundKey, paused, snapshot.overlayVisible]);
+  }, [front.provider, selection, frontReady, rotationKey, canRotate, paused, snapshot.overlayVisible]);
+  function selectBadge(provider: Provider) {
+    setHoveredBadge(null);
+    setSelection({ provider, manual: true });
+  }
   const nativeHover = useEffectEvent((target: OverlayTarget | null) => {
     // 原生区域可能先于锁定状态广播更新，直接采用命中结果。
     if (target === 'codex' || target === 'antigravity' || target === 'grok') {
@@ -85,6 +100,7 @@ export function Overlay() {
       subscribeOverlayEvent('overlay-details-side', side => { if (active) setSide(side); }),
       subscribeOverlayEvent('overlay-region-hover', target => { if (active) nativeHover(target); }),
       subscribeOverlayEvent('overlay-region-scroll', payload => { if (active) nativeScroll(payload); }),
+      subscribeOverlayEvent('overlay-provider-select', provider => { if (active) selectBadge(provider); }),
     ];
     for (const subscription of subscriptions) {
       void subscription.then(release => {
@@ -186,7 +202,7 @@ export function Overlay() {
       {back.length > 0 && <div className="quota-badges" ref={quotaBadges}>
         {back.map(quota => <div className="quota-badge-row" key={quota.provider}>
           <QuotaBadge quota={quota} onPointerEnter={() => hoverBadgeFromDom(quota.provider)}
-            onPointerLeave={() => hoverBadgeFromDom(null)} />
+            onPointerLeave={() => hoverBadgeFromDom(null)} onClick={() => selectBadge(quota.provider)} />
           {hoveredBadge === quota.provider && <div className="quota-badge-tooltip" role="tooltip">
             <strong>{providerNames[quota.provider]}</strong>
             {quota.groupName && <span>{quota.groupName}</span>}

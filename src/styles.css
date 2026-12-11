@@ -181,7 +181,7 @@ html[data-view="overlay"] #root { width: 100%; height: 100%; }
 .quota-badge-row { position: relative; }
 .quota-badge {
   position: relative; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
-  background: #fff; box-shadow: 0 1px 4px #25443833; cursor: default;
+  padding: 0; border: 0; background: #fff; box-shadow: 0 1px 4px #25443833; cursor: pointer;
 }
 .quota-badge-ring { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke-width: 1.9; stroke-linecap: round; }
 .quota-badge-track { stroke: #dce8df; }

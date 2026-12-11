@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { AppSnapshot, HistoryPoint, OverlayHitRegion, OverlaySide, OverlayTarget, SessionDetail, Settings } from './types';
+import type { AppSnapshot, HistoryPoint, OverlayHitRegion, OverlaySide, OverlayTarget, Provider, SessionDetail, Settings } from './types';
 
 const params = new URLSearchParams(window.location.search);
 export const demoMode = params.get('demo') === '1';
@@ -10,7 +10,7 @@ export const initialSnapshot: AppSnapshot = {
   sessions: null, sessionError: null, quota: null, status: 'connecting', error: null, locked: false, overlayVisible: true,
   activation: null, codexShort: null, subscriptions: [],
   settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true,
-    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.18',
+    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.20',
 };
 const now = Math.floor(Date.now() / 1000);
 const demoSession = (id: string, title: string, project: string, completionId: string | null = null): SessionDetail =>
@@ -125,6 +125,7 @@ type OverlayEvents = {
   'overlay-details-side': OverlaySide;
   'overlay-region-hover': OverlayTarget | null;
   'overlay-region-scroll': { deltaY: number };
+  'overlay-provider-select': Provider;
 };
 export function subscribeOverlayEvent<K extends keyof OverlayEvents>(name: K, callback: (payload: OverlayEvents[K]) => void) {
   return listen<OverlayEvents[K]>(name, event => callback(event.payload));
