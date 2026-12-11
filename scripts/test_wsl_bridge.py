@@ -6,6 +6,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -26,13 +27,19 @@ class BridgeTests(unittest.TestCase):
             self.assertIn('https_proxy', os.environ)
             self.assertNotIn('PRIVATE_ACCESS_TOKEN', os.environ)
 
-    def start_bridge(self, server):
+    def start_bridge(self, server, *, arguments=(), home=None):
         wrapper = f"""
 import sys
+import os
+import pathlib
 namespace = {{'__name__': 'test_bridge'}}
 exec(compile({MODULE.read_text()!r}, 'wsl_bridge.py', 'exec'), namespace)
 namespace['locate_codex'] = lambda: [sys.executable, '-u', '-c', {server!r}]
-sys.argv = ['wsl_bridge']
+home = {str(home) if home else None!r}
+if home:
+    pathlib.Path.home = classmethod(lambda cls: pathlib.Path(home))
+    os.environ['CODEX_HOME'] = str(pathlib.Path(home) / 'existing')
+sys.argv = ['wsl_bridge', *{list(arguments)!r}]
 sys.exit(namespace['main']())
 """
         return subprocess.Popen([sys.executable, '-u', '-c', wrapper], stdin=subprocess.PIPE,
@@ -60,6 +67,40 @@ for line in sys.stdin.buffer:
                 bridge.stdin = None
                 _, errors = bridge.communicate(timeout=5)
             self.assertEqual(bridge.returncode, 0, errors.decode())
+
+    def test_weekly_activation_isolates_configuration_and_cleans_up_its_home(self):
+        server = """
+import json, os, pathlib, sys
+home = pathlib.Path(os.environ['CODEX_HOME'])
+print(json.dumps({
+    'home': str(home), 'cwd': str(pathlib.Path.cwd()), 'args': sys.argv[1:],
+    'instructions': (home / 'AGENTS.md').exists(), 'config': (home / 'config.toml').exists(),
+    'auth_target': str((home / 'auth.json').readlink())
+}), flush=True)
+sys.stdin.read()
+"""
+        with tempfile.TemporaryDirectory(dir=MODULE.parent.parent) as root:
+            home = pathlib.Path(root)
+            existing = home / 'existing'
+            existing.mkdir()
+            (existing / 'auth.json').write_text('{}')
+            (existing / 'config.toml').write_text('[mcp_servers.example]\ncommand = "example"\n')
+            (existing / 'AGENTS.md').write_text('Test instructions')
+            arguments = ['--weekly-activation', json.dumps(['--disable', 'hooks'])]
+            with self.start_bridge(server, arguments=arguments, home=home) as bridge:
+                result = json.loads(self.readline(bridge))
+                bridge.stdin.close()
+                bridge.stdin = None
+                _, errors = bridge.communicate(timeout=5)
+                self.assertEqual(bridge.returncode, 0, errors.decode())
+            self.assertNotEqual(result['home'], str(existing))
+            self.assertEqual(result['cwd'], result['home'])
+            self.assertEqual(result['args'], ['--disable', 'hooks'])
+            self.assertFalse(result['instructions'])
+            self.assertFalse(result['config'])
+            self.assertEqual(result['auth_target'], str(existing / 'auth.json'))
+            self.assertFalse(pathlib.Path(result['home']).exists())
+            self.assertTrue((existing / 'auth.json').is_file())
 
     def test_parent_eof_reaps_process_group_including_descendants_ignoring_sigterm(self):
         server = """

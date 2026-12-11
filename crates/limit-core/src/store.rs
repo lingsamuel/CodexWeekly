@@ -6,6 +6,19 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{path::Path, time::Duration};
 
+mod weekly_activation;
+pub use weekly_activation::{is_rolling_estimate, ActivationDecision, ACTIVATION_SAMPLE_INTERVAL};
+
+const ACCOUNT_HISTORY: &str = "WITH confirmed_links AS (
+    SELECT email_key, MIN(account_key) AS account_key FROM personal_account_links
+    GROUP BY email_key HAVING COUNT(*)=1
+  ), current_account AS (
+    SELECT COALESCE((SELECT account_key FROM confirmed_links WHERE email_key=?1), ?1) AS key
+  ), account_history AS (
+    SELECT key FROM current_account UNION
+    SELECT email_key FROM confirmed_links WHERE account_key=(SELECT key FROM current_account)
+  ) ";
+
 pub struct Store {
     connection: Connection,
 }
@@ -46,6 +59,10 @@ impl Store {
              CREATE TABLE IF NOT EXISTS personal_account_links (
                email_key TEXT NOT NULL, account_key TEXT NOT NULL,
                PRIMARY KEY(email_key, account_key)
+             );
+             CREATE TABLE IF NOT EXISTS weekly_activation (
+               account_key TEXT PRIMARY KEY NOT NULL, attempts INTEGER NOT NULL,
+               attempted_at INTEGER NOT NULL, warned INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS preferences (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);"
         )?;
@@ -142,19 +159,9 @@ impl Store {
         until: i64,
         max_points: usize,
     ) -> rusqlite::Result<Vec<HistoryPoint>> {
-        // 同一邮箱关联了不同账号 ID 时保留原始记录各自的归属，避免歧义导致误合并。
-        let mut statement = self.connection.prepare(
-            "WITH confirmed_links AS (
-               SELECT email_key, MIN(account_key) AS account_key FROM personal_account_links
-               GROUP BY email_key HAVING COUNT(*)=1
-             ), current_account AS (
-               SELECT COALESCE((SELECT account_key FROM confirmed_links WHERE email_key=?1), ?1) AS key
-             )
-             SELECT recorded_at,remaining_percent,resets_at,window_minutes,segment_start FROM samples
-             WHERE account_key IN (
-               SELECT key FROM current_account UNION
-               SELECT email_key FROM confirmed_links WHERE account_key=(SELECT key FROM current_account)
-             ) AND recorded_at>=?2 AND recorded_at<=?3
+        let mut statement = self.account_query(
+            "SELECT recorded_at,remaining_percent,resets_at,window_minutes,segment_start FROM samples
+             WHERE account_key IN (SELECT key FROM account_history) AND recorded_at>=?2 AND recorded_at<=?3
              ORDER BY recorded_at,(account_key=(SELECT key FROM current_account)) DESC,rowid DESC",
         )?;
         let mut points = statement
@@ -168,6 +175,12 @@ impl Store {
         points.dedup_by_key(|point| point.sample.recorded_at);
         // 分段在采集时持久化；修改设置或缩放图表不会重新解释历史断线。
         Ok(downsample(points, max_points))
+    }
+
+    // 同一邮箱关联多个账号 ID 时，历史和发送次数都保留各自的归属。
+    fn account_query(&self, sql: &str) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
+        self.connection
+            .prepare_cached(&format!("{ACCOUNT_HISTORY}{sql}"))
     }
 
     pub fn prune(&self, before: i64) -> rusqlite::Result<()> {

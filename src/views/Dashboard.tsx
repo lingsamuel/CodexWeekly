@@ -37,7 +37,14 @@ export function Dashboard() {
   const available = desktopMode || demoMode;
   const dirty = settings.source !== snapshot.settings.source
     || (settings.source === 'wsl' && settings.distro !== snapshot.settings.distro)
-    || settings.pollIntervalSecs !== snapshot.settings.pollIntervalSecs;
+    || settings.pollIntervalSecs !== snapshot.settings.pollIntervalSecs
+    || settings.autoStartWeeklyWindow !== snapshot.settings.autoStartWeeklyWindow;
+  const activation = snapshot.settings.autoStartWeeklyWindow ? snapshot.activation : null;
+  const activationMessage = activation?.state === 'checking' ? '正在确认周额度重置时间是否仍在后移。'
+    : activation?.state === 'ready' ? '周额度窗口已启动。'
+    : activation?.state === 'attempted' ? activation.detail
+    : activation?.state === 'unavailable' ? `暂时无法启动周额度窗口。${activation.detail}`
+    : null;
   const statusLabel = snapshot.status === 'online' ? '连接正常' : snapshot.status === 'connecting' ? '正在连接' : '连接已断开';
   const revision = snapshot.historyRevision;
   const recordedAt = snapshot.quota?.recordedAt;
@@ -54,7 +61,8 @@ export function Dashboard() {
     ? '请确认 Windows 本机 Codex 已登录，再点击“立即刷新”。'
     : '请确认所选 WSL 发行版可启动，且其中的 Codex 已登录，再点击“立即刷新”。';
 
-  useEffect(() => { setSettings(snapshot.settings); }, [snapshot.settings.source, snapshot.settings.distro, snapshot.settings.pollIntervalSecs]);
+  useEffect(() => { setSettings(snapshot.settings); }, [snapshot.settings.source, snapshot.settings.distro,
+    snapshot.settings.pollIntervalSecs, snapshot.settings.autoStartWeeklyWindow]);
   useEffect(() => {
     if (!available || recordedAt === undefined) { setHistoryPending(false); return; }
     let active = true;
@@ -103,6 +111,9 @@ export function Dashboard() {
 
     {(!available || snapshot.error || actionError) && <div className="alert" role="alert"><Icon name="info" /><div><strong>{!available ? '请在桌面应用中打开' : actionError ? '操作未完成' : '暂时无法同步额度'}</strong><p>{actionError ?? snapshot.error ?? '请启动 Codex Weekly 桌面程序来读取本地 Codex 额度。'}</p>{available && snapshot.error && <p>{connectingHint}{snapshot.quota ? ' 当前显示该实例上次成功同步的读数。' : ''}</p>}</div></div>}
     {notice && <div className="notice" role="status"><Icon name="check" size={15} />{notice}<button aria-label="关闭提示" onClick={() => setNotice(null)}>×</button></div>}
+    {activation?.state === 'warning' && <div className="alert" role="alert"><Icon name="info" />
+      <div><strong>周窗口未启动</strong><p>已自动尝试 3 次，周额度重置时间仍在后移。</p></div>
+    </div>}
 
     <section className="overview-card" aria-label="本周额度与同步摘要">
       <div className="quota-summary"><QuotaRing value={snapshot.quota?.remainingPercent} stale={snapshot.status !== 'online'} /><div><span className="card-eyebrow">WEEKLY LIMIT</span><h2>本周剩余额度</h2><p>{snapshot.quota ? '7 天额度窗口' : '等待第一次成功同步'}</p><span className={`soft-label ${snapshot.status !== 'online' ? 'soft-label--muted' : ''}`}><span className="status-dot" />{snapshot.status === 'online' ? '已与 Codex 同步' : snapshot.quota ? '上次有效读数' : '尚无有效读数'}</span></div></div>
@@ -142,6 +153,7 @@ export function Dashboard() {
     <section className="panel settings-panel" aria-labelledby="settings-title">
       <div className="settings-intro"><span className="settings-icon"><Icon name="settings" size={19} /></span><div><h2 id="settings-title">连接设置</h2><p>{settings.source === 'wsl' && distroError ? distroError : '复用所选实例中的 Codex 登录'}</p></div></div>
       <form className="settings-form" onSubmit={save}>
+        <div className="settings-fields">
         <label className="field distro-field"><span>Codex 来源</span>
           <select value={settings.source === 'windows' ? 'windows' : 'wsl:' + settings.distro} disabled={!available || busy === 'save'} onChange={event => selectSource(event.target.value)}>
             <option value="windows">Windows 本机</option>
@@ -152,6 +164,12 @@ export function Dashboard() {
         </label>
         <label className="field interval-field"><span>刷新间隔</span><div className="input-with-unit"><input type="number" min="30" max="3600" step="1" required value={settings.pollIntervalSecs || ''} disabled={!available || busy === 'save'} onChange={event => setSettings(current => ({ ...current, pollIntervalSecs: event.target.valueAsNumber }))} /><span>秒</span></div></label>
         <button className="button button-primary save-button" disabled={!available || !dirty || busy !== null} type="submit">{busy === 'save' ? '保存中…' : '保存设置'}<Icon name="arrow" size={16} /></button>
+        </div>
+        <label className="activation-setting"><input type="checkbox" checked={settings.autoStartWeeklyWindow}
+          disabled={!available || busy === 'save'} onChange={event => setSettings(current => ({ ...current, autoStartWeeklyWindow: event.target.checked }))} />
+          <span>重置后自动启动周额度窗口</span>
+        </label>
+        {activationMessage && <p className="activation-message" role="status">{activationMessage}</p>}
       </form>
     </section>
 

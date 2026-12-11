@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 
 
@@ -113,6 +114,23 @@ def relay_quota_stdio(command):
         process.stdin.close()
 
 
+def relay_weekly_activation(command, arguments):
+    """独立 Codex 目录仅引用已有的文件型登录，临时文件随进程退出清理。"""
+    home = pathlib.Path(os.environ.get('CODEX_HOME') or pathlib.Path.home() / '.codex')
+    credentials = home.resolve() / 'auth.json'
+    if not credentials.is_file():
+        raise BridgeError("所选 WSL 实例缺少可供隔离会话使用的文件型 Codex 登录。")
+    app_data = pathlib.Path.home() / '.local' / 'share' / 'codex-weekly-overlay'
+    app_data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='weekly-', dir=app_data) as directory:
+        (pathlib.Path(directory) / 'auth.json').symlink_to(credentials)
+        os.environ['CODEX_HOME'] = directory
+        for name in ('CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_IDENTITY_TOKEN_FILE'):
+            os.environ.pop(name, None)
+        os.chdir(directory)
+        return relay_quota_stdio(command + arguments)
+
+
 def main():
     try:
         if '--restore-shell-environment' in sys.argv:
@@ -121,6 +139,9 @@ def main():
         if '--daemon-proxy' in sys.argv:
             # 代理保持原始 WebSocket 字节；关闭时既有 daemon 继续运行。
             os.execvpe(command[0], [command[0], 'app-server', 'proxy'], os.environ)
+        if '--weekly-activation' in sys.argv:
+            index = sys.argv.index('--weekly-activation')
+            return relay_weekly_activation(command, json.loads(sys.argv[index + 1]))
         return relay_quota_stdio(command)
     except BridgeError as error:
         print(json.dumps({"bridgeError": str(error)}, ensure_ascii=False), flush=True)

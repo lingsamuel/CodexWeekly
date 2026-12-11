@@ -191,6 +191,7 @@ fn previous_settings_keep_their_wsl_source() {
     assert_eq!(settings.source, SourceKind::Wsl);
     assert_eq!(settings.distro, "Arch");
     assert_eq!(settings.poll_interval_secs, 42);
+    assert!(settings.auto_start_weekly_window);
     let windows: Settings = serde_json::from_str(r#"{"source":"windows"}"#).unwrap();
     assert_eq!(windows.source, SourceKind::Windows);
 }

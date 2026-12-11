@@ -23,6 +23,7 @@ def main():
     executable = root / "target" / args.target / "release" / "codex-weekly-overlay.exe"
     shutil.copy2(executable, destination / "CodexWeekly.exe")
     shutil.copy2(root / "README.md", destination / "README.md")
+    shutil.copytree(root / "manual", destination / "manual")
     if args.target.endswith("gnu"):
         import os
         cargo_home = pathlib.Path(os.environ.get("CARGO_HOME", str(pathlib.Path.home() / ".cargo")))

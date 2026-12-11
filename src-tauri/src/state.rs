@@ -31,6 +31,17 @@ pub struct AppData {
     pub next_sample_starts_segment: bool,
     pub sessions: Option<SessionCounts>,
     pub session_error: Option<String>,
+    pub activation: Option<ActivationStatus>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "state", content = "detail")]
+pub enum ActivationStatus {
+    Checking,
+    Attempted(String),
+    Ready,
+    Unavailable(String),
+    Warning,
 }
 
 #[derive(Clone, Serialize)]
@@ -49,6 +60,7 @@ pub struct AppSnapshot {
     pub version: &'static str,
     pub sessions: Option<SessionCounts>,
     pub session_error: Option<String>,
+    pub activation: Option<ActivationStatus>,
 }
 
 impl AppState {
@@ -73,6 +85,7 @@ impl AppState {
             });
             data.sessions = None;
             data.session_error = None;
+            data.activation = None;
             data.status = "connecting";
             data.error = None;
             data.next_sample_starts_segment = true;
@@ -97,6 +110,10 @@ impl AppState {
             version: env!("CARGO_PKG_VERSION"),
             sessions: data.sessions.clone(),
             session_error: data.session_error.clone(),
+            activation: data
+                .activation
+                .clone()
+                .filter(|_| data.preferences.settings.auto_start_weekly_window),
         })
     }
 }

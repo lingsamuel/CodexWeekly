@@ -22,6 +22,7 @@ tokio-tungstenite = { version = "0.28", default-features = false, features = ["h
 futures-util = { version = "0.3", features = ["sink"] }
 tokio = { version = "1", features = ["process", "time", "sync", "io-util", "rt", "macros"] }
 winreg = "0.56"
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"

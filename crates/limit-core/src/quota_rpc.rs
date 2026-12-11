@@ -21,22 +21,54 @@ where
     }
 }
 
-struct StdioRpc<R, W> {
+pub(crate) struct StdioRpc<R, W> {
     reader: R,
     writer: W,
     id: u64,
 }
 
-impl<R, W> QuotaRpc for StdioRpc<R, W>
+impl<R, W> StdioRpc<R, W>
 where
     R: AsyncBufRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
 {
-    async fn request(&mut self, mut request: Value) -> Result<Value, String> {
+    pub(crate) async fn initialize(reader: R, writer: W) -> Result<Self, String> {
+        let mut rpc = Self {
+            reader,
+            writer,
+            id: 0,
+        };
+        (&mut rpc).request(json!({"method":"initialize","params":{"clientInfo":{
+            "name":"codex_weekly_overlay","title":"Codex Weekly Overlay","version":env!("CARGO_PKG_VERSION")
+        },"capabilities":{"experimentalApi":true}}})).await?;
+        send(&mut rpc.writer, json!({"method":"initialized","params":{}})).await?;
+        Ok(rpc)
+    }
+
+    pub(crate) async fn send_request(&mut self, mut request: Value) -> Result<u64, String> {
         self.id += 1;
         request["id"] = json!(self.id);
         send(&mut self.writer, request).await?;
-        receive(&mut self.reader, self.id).await
+        Ok(self.id)
+    }
+
+    pub(crate) async fn receive(&mut self) -> Result<Value, String> {
+        receive(&mut self.reader).await
+    }
+}
+
+impl<R, W> QuotaRpc for &mut StdioRpc<R, W>
+where
+    R: AsyncBufRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    async fn request(&mut self, request: Value) -> Result<Value, String> {
+        let id = self.send_request(request).await?;
+        loop {
+            if let Some(result) = response(self.receive().await?, id) {
+                return result;
+            }
+        }
     }
 }
 
@@ -47,21 +79,8 @@ pub async fn read_quota(
     source_key: &str,
     recorded_at: impl FnOnce() -> i64,
 ) -> Result<ParsedQuota, String> {
-    send(writer, json!({"id":1,"method":"initialize","params":{"clientInfo":{
-        "name":"codex_weekly_overlay","title":"Codex Weekly Overlay","version":env!("CARGO_PKG_VERSION")
-    },"capabilities":{"experimentalApi":true}}})).await?;
-    receive(reader, 1).await?;
-    send(writer, json!({"method":"initialized","params":{}})).await?;
-    read_quota_with_rpc(
-        StdioRpc {
-            reader,
-            writer,
-            id: 1,
-        },
-        source_key,
-        recorded_at,
-    )
-    .await
+    let mut rpc = StdioRpc::initialize(reader, writer).await?;
+    read_quota_with_rpc(&mut rpc, source_key, recorded_at).await
 }
 
 /// 通过已完成初始化的连接读取额度与账号，供不同传输共用同一套历史归属规则。
@@ -129,46 +148,51 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), value: Value) -> Result<()
     Ok(())
 }
 
-async fn receive(reader: &mut (impl AsyncBufRead + Unpin), id: u64) -> Result<Value, String> {
+async fn receive(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Value, String> {
     let mut bytes = Vec::new();
-    loop {
-        bytes.clear();
-        let count = (&mut *reader)
-            .take(MAX_RESPONSE_BYTES + 1)
-            .read_until(b'\n', &mut bytes)
-            .await
-            .map_err(|_| DISCONNECTED)?;
-        if count == 0 {
-            return Err(DISCONNECTED.into());
-        }
-        if count as u64 > MAX_RESPONSE_BYTES {
-            return Err("Codex 协议响应过大，已停止本次读取。".into());
-        }
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "Codex 返回了无法识别的协议数据，请更新 Codex。")?;
-        if let Some(error) = value.get("bridgeError").and_then(Value::as_str) {
-            return Err(error.to_owned());
-        }
-        if value.get("id").and_then(Value::as_u64) != Some(id) || value.get("method").is_some() {
-            continue;
-        }
-        if let Some(error) = value.get("error") {
-            let message = error["message"]
-                .as_str()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if ["auth", "login", "sign in", "unauthorized", "401"]
-                .iter()
-                .any(|word| message.contains(word))
-            {
-                return Err("Codex 登录失效，请在所选实例中恢复登录。".into());
-            }
-            return Err("Codex 无法读取订阅额度，请检查所选实例的登录与网络。".into());
-        }
-        return value
-            .get("result")
-            .filter(|result| result.is_object())
-            .cloned()
-            .ok_or_else(|| "Codex 返回了不完整的额度响应。".into());
+    let count = reader
+        .take(MAX_RESPONSE_BYTES + 1)
+        .read_until(b'\n', &mut bytes)
+        .await
+        .map_err(|_| DISCONNECTED)?;
+    if count == 0 {
+        return Err(DISCONNECTED.into());
     }
+    if count as u64 > MAX_RESPONSE_BYTES {
+        return Err("Codex 协议响应过大，已停止本次读取。".into());
+    }
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| "Codex 返回了无法识别的协议数据，请更新 Codex。")?;
+    if let Some(error) = value.get("bridgeError").and_then(Value::as_str) {
+        return Err(error.to_owned());
+    }
+    Ok(value)
+}
+
+pub(crate) fn response(mut value: Value, id: u64) -> Option<Result<Value, String>> {
+    if value.get("id").and_then(Value::as_u64) != Some(id) || value.get("method").is_some() {
+        return None;
+    }
+    if let Some(error) = value.get("error") {
+        let message = error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let reason = if ["auth", "login", "sign in", "unauthorized", "401"]
+            .iter()
+            .any(|word| message.contains(word))
+        {
+            "Codex 登录失效，请在所选实例中恢复登录。"
+        } else {
+            "Codex 无法完成请求，请检查所选实例的登录与网络。"
+        };
+        return Some(Err(reason.into()));
+    }
+    let result = value["result"].take();
+    Some(
+        result
+            .is_object()
+            .then_some(result)
+            .ok_or_else(|| "Codex 返回了不完整的协议响应。".into()),
+    )
 }

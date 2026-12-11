@@ -25,6 +25,7 @@ pub enum CodexSource {
 pub enum AppServerMode {
     Quota,
     DaemonProxy,
+    WeeklyActivation,
 }
 
 impl CodexSource {
@@ -76,9 +77,14 @@ impl CodexSource {
                 }
                 command.arg("app-server");
                 match mode {
-                    AppServerMode::Quota => command.args(["--listen", "stdio://"]),
+                    AppServerMode::Quota | AppServerMode::WeeklyActivation => {
+                        command.args(["--listen", "stdio://"])
+                    }
                     AppServerMode::DaemonProxy => command.arg("proxy"),
                 };
+                if matches!(mode, AppServerMode::WeeklyActivation) {
+                    command.args(limit_core::weekly_activation_rpc::isolated_server_args());
+                }
                 command
             }
             Self::Wsl { distro, .. } => {
@@ -97,6 +103,11 @@ impl CodexSource {
                 ]);
                 if matches!(mode, AppServerMode::DaemonProxy) {
                     command.arg("--daemon-proxy");
+                }
+                if matches!(mode, AppServerMode::WeeklyActivation) {
+                    command.arg("--weekly-activation").arg(
+                        serde_json::json!(limit_core::weekly_activation_rpc::isolated_server_args()).to_string(),
+                    );
                 }
                 command
             }

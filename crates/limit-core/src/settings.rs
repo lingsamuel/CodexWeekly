@@ -14,6 +14,7 @@ pub struct Settings {
     pub source: SourceKind,
     pub distro: String,
     pub poll_interval_secs: u64,
+    pub auto_start_weekly_window: bool,
 }
 
 impl Default for Settings {
@@ -22,6 +23,7 @@ impl Default for Settings {
             source: SourceKind::default(),
             distro: String::new(),
             poll_interval_secs: 60,
+            auto_start_weekly_window: true,
         }
     }
 }

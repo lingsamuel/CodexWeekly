@@ -10,6 +10,7 @@ mod overlay_recovery;
 mod source;
 mod state;
 mod tray;
+mod weekly_activation;
 mod windows;
 
 use daemon::Daemon;
@@ -110,6 +111,7 @@ pub fn run() {
                     next_sample_starts_segment: true,
                     sessions: None,
                     session_error: None,
+                    activation: None,
                 }),
                 refresh: tokio::sync::Notify::new(),
                 activity_refresh: tokio::sync::Notify::new(),

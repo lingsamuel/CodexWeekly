@@ -2,6 +2,7 @@ export interface Settings {
   source: 'wsl' | 'windows';
   distro: string;
   pollIntervalSecs: number;
+  autoStartWeeklyWindow: boolean;
 }
 export interface QuotaSample {
   recordedAt: number;
@@ -47,6 +48,7 @@ export interface AppSnapshot {
   error: string | null;
   locked: boolean;
   overlayVisible: boolean;
+  activation: { state: 'checking' | 'ready' | 'warning' } | { state: 'attempted' | 'unavailable'; detail: string } | null;
   settings: Settings;
   version: string;
 }

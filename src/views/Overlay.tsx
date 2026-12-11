@@ -28,6 +28,7 @@ export function Overlay() {
   const roundedQuota = trayPercent(snapshot.quota?.remainingPercent);
   const stale = snapshot.status !== 'online';
   const syncFailed = snapshot.status === 'offline';
+  const activationWarning = snapshot.settings.autoStartWeeklyWindow && snapshot.activation?.state === 'warning';
   const [actionError, setActionError] = useState<string | null>(null);
   const showError = (error: unknown) => setActionError(errorMessage(error));
   const { groups, hover } = useSessionDetails(snapshot.sessions, snapshot.overlayVisible, snapshot.sourceRevision);
@@ -115,10 +116,11 @@ export function Overlay() {
   const caption = extraCaption ?? resetLabel(snapshot.quota?.resetsAt, 'countdown', now);
   const dragHint = snapshot.locked ? '已锁定，可从会话气泡拖动' : '拖动调整位置，双击打开面板';
   const widgetTitle = actionError ?? snapshot.error ?? (status ? `${dragHint} · ${status}` : dragHint);
+  const activationTitle = activationWarning ? ' · 已自动尝试 3 次，周额度重置时间仍在后移' : '';
   // 圆环只放倒计时，绝对最晚时刻和来源放在悬停提示。
   const title = extraCaption && resets.scheduled
-    ? `${widgetTitle} · 额外重置（即时生效）· ${extraResetDeadline(resets.scheduled)} · 数据来自 codex-resets.com`
-    : widgetTitle;
+    ? `${widgetTitle}${activationTitle} · 额外重置（即时生效）· ${extraResetDeadline(resets.scheduled)} · 数据来自 codex-resets.com`
+    : widgetTitle + activationTitle;
   function startDrag(event: PointerEvent) {
     if (snapshot.locked || event.button !== 0 || event.detail > 1) return;
     void beginDrag().catch(showError);
@@ -142,6 +144,7 @@ export function Overlay() {
         onPointerEnter={() => hoverFromDom('completed')} onPointerLeave={() => hoverFromDom(null)} />
       <div className={`overlay-status status-${snapshot.status}`} aria-live="polite">
         <span className="status-dot" role="img" aria-label="已同步" aria-hidden={stale} />{status && <span>{status}</span>}
+        {activationWarning && <span className="overlay-activation-warning">周窗口未启动</span>}
       </div>
     </div>
     {expanded && <SessionDetails groups={wantsDetails ? groups : lastGroups} visible={panelVisible} regionRef={detailsRegion} scrollRef={detailsScroll}

@@ -38,7 +38,8 @@ async function verifySessionDetails(browser) {
       sourceRevision: 1, historyRevision: 1,
       sessions: { working: working.length, unreadCompleted: completed.length, workingDetails: working, unreadCompletedDetails: completed, observedAt: 1 },
       sessionError: null, quota: null, status: 'online', error: null, locked: false, overlayVisible: true,
-      settings: { source: 'wsl', distro: '', pollIntervalSecs: 60 }, version: 'test',
+      settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true },
+      activation: null, version: 'test',
     };
     const calls = [];
     const historyRequests = [];
@@ -131,6 +132,12 @@ async function verifySessionDetails(browser) {
   const ringStop = page.locator('.ring-value-gradient stop').first();
   await publish({ quota: paceQuota });
   await paceStatus.getByText('用量稍快', { exact: true }).waitFor({ timeout: 2000 });
+  await publish({ activation: { state: 'warning' } });
+  const overlayWarning = paceStatus.getByText('周窗口未启动');
+  await overlayWarning.waitFor();
+  assert.ok((await overlayWarning.boundingBox()).x + (await overlayWarning.boundingBox()).width < 176);
+  await publish({ activation: { state: 'ready' } });
+  await overlayWarning.waitFor({ state: 'detached' });
   assert.equal(await page.locator('.ring-day-tick').count(), 7);
   const rotation = Number((await pointer.getAttribute('transform')).match(/rotate\(([^ ]+)/)[1]);
   assert.ok(Math.abs(rotation - 360 / 7) < .01);
@@ -304,7 +311,7 @@ async function verifySessionDetails(browser) {
   await publish({ working: replacement.slice(0, 1), completed: [detail('c0', '检查第二个回执', '运维', null, 'turn-2')] });
   await badge('working').waitFor();
   assert.equal(await panel.count(), 0, '恢复连接后，同一批会话不会再次弹出');
-  await publish({ sessions: null, sourceRevision: 2, settings: { source: 'windows', distro: '', pollIntervalSecs: 60 } });
+  await publish({ sessions: null, sourceRevision: 2, settings: { source: 'windows', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true } });
   await badge('working').waitFor({ state: 'hidden' });
   await publish({ working, completed });
   await badge('working').waitFor();
@@ -323,6 +330,13 @@ async function verifySessionDetails(browser) {
   await page.goto('http://127.0.0.1:1420/');
   const source = page.getByLabel('Codex 来源');
   await source.waitFor();
+  const autoStart = page.getByRole('checkbox', { name: '重置后自动启动周额度窗口' });
+  assert.equal(await autoStart.isChecked(), true);
+  await publish({ activation: { state: 'warning' } });
+  const dashboardWarning = page.getByRole('alert').filter({ hasText: '已自动尝试 3 次' });
+  await dashboardWarning.waitFor();
+  await publish({ activation: { state: 'ready' } });
+  await dashboardWarning.waitFor({ state: 'detached' });
   const quota = { recordedAt: Math.floor(clockStart.getTime() / 1000), remainingPercent: 73, resetsAt: null, windowMinutes: 10080 };
   const points = [{ ...quota, recordedAt: quota.recordedAt - 60, segment: 'test' }, { ...quota, segment: 'test' }];
   const waitHistory = revision => page.waitForFunction(revision => window.__sessionFixture.hasPendingHistory(revision), revision, { polling: 50 });
@@ -336,6 +350,7 @@ async function verifySessionDetails(browser) {
   await waitHistory(1);
 
   await source.selectOption('windows');
+  await autoStart.uncheck();
   await page.getByRole('button', { name: '保存设置' }).click();
   await chart.waitFor({ state: 'hidden' });
   await completeHistory(1);
@@ -346,6 +361,7 @@ async function verifySessionDetails(browser) {
   await chart.waitFor();
   const saved = await page.evaluate(() => window.__sessionFixture.calls.find(call => call.command === 'update_settings'));
   assert.equal(saved.args.settings.source, 'windows', '没有 WSL 发行版时也可以保存 Windows 本机来源');
+  assert.equal(saved.args.settings.autoStartWeeklyWindow, false);
 
   assert.deepEqual(errors, []);
   await page.close();
