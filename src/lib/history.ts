@@ -15,3 +15,16 @@ export function orderedHistory(points: HistoryPoint[]): HistoryPoint[] {
     && point.remainingPercent >= 0 && point.remainingPercent <= 100,
   ).sort((a, b) => a.recordedAt - b.recordedAt);
 }
+
+/** 在按时间升序排列的历史中找截至指定时刻的最后一条读数，首条之前返回 -1。 */
+export function historyIndexAt(points: HistoryPoint[], time: number): number {
+  let low = 0;
+  let high = points.length;
+  // 找到第一条更晚的记录，使余量恰好从变化时刻起生效。
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (points[mid].recordedAt <= time) low = mid + 1;
+    else high = mid;
+  }
+  return low - 1;
+}

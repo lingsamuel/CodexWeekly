@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { historyDomain, orderedHistory } from './history.ts';
+import { historyDomain, historyIndexAt, orderedHistory } from './history.ts';
 import type { HistoryPoint } from './types.ts';
 const point = (recordedAt: number, remainingPercent = 73, segment = 'a'): HistoryPoint => ({ recordedAt, remainingPercent, segment, resetsAt: null, windowMinutes: 10080 });
 
@@ -12,6 +12,16 @@ test('时间乱序时依时间排列，且不修改原数组', () => {
 });
 test('采集分段和额度变化不拆开展示数据', () => assert.deepEqual(orderedHistory([point(0, 20), point(60, 100, 'b')]).map(p => p.recordedAt), [0, 60]));
 test('采样间隔不丢弃中间点', () => assert.equal(orderedHistory([point(0), point(60), point(600)]).length, 3));
+test('悬停沿用上一条余量，消耗和重置都在新读数出现时才生效', () => {
+  const points = [point(3600, 90), point(23400, 89), point(25200, 100, 'b')];
+  const remaining = (time: number) => points[historyIndexAt(points, time)]?.remainingPercent;
+  assert.equal(remaining(3599), undefined);
+  assert.equal(remaining(3600), 90);
+  assert.equal(remaining(23399), 90);
+  assert.equal(remaining(23400), 89);
+  assert.equal(remaining(25199), 89);
+  assert.equal(remaining(25200), 100);
+});
 test('非法时间与额度不进入图表', () => {
   const points = orderedHistory([point(NaN), point(0, Infinity), point(1, -1), point(2, 101), point(3, 0)]);
   assert.deepEqual(points.map(p => p.remainingPercent), [0]);

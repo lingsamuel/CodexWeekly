@@ -624,6 +624,7 @@ try {
   assert.equal(await page.locator('.legend-gap').count(), 0);
   assert.equal(await page.getByText('采样间隙', { exact: true }).count(), 0);
   const historyFixture = process.env.BROWSER_HISTORY_FIXTURE ? JSON.parse(await fs.readFile(process.env.BROWSER_HISTORY_FIXTURE, 'utf8')) : null;
+  await page.clock.setFixedTime(new Date(2026, 11, 12, 9));
   await page.evaluate(async historyFixture => {
     const reactModule = await import('/node_modules/.vite/deps/react.js');
     const React = reactModule.default ?? reactModule;
@@ -644,6 +645,8 @@ try {
     drawHistory('gap-fixture', points);
     drawHistory('flat-fixture', [[86400, 80], [3600, 80], [3540, 20], [60, 20]].map(([ago, remainingPercent], index) =>
       ({ recordedAt: now - ago, remainingPercent, clipped: index === 0, segment: 'a', resetsAt: null, windowMinutes: 10080 })));
+    drawHistory('usage-fixture', [[8, 90], [2.5, 89], [0, 89]].map(([ago, remainingPercent]) =>
+      ({ recordedAt: now - ago * 3600, remainingPercent, segment: 'a', resetsAt: null, windowMinutes: 10080 })));
   }, historyFixture);
   await page.locator('#gap-fixture .history-line').waitFor({ state: 'attached' });
   assert.equal(await page.locator('#gap-fixture .history-line').count(), 1);
@@ -666,8 +669,31 @@ try {
   await flat.press('Home');
   const selected = flat.locator('circle[fill="#459b7a"]');
   assert.ok(Number(await selected.getAttribute('cx')) > 800, 'Home 跳到首个真实采样');
-  await flat.hover({ position: { x: 45, y: 30 } });
-  assert.ok(Number(await selected.getAttribute('cx')) > 800, '悬停不选择裁切点');
+  const flatTime = page.locator('#flat-fixture .chart-tooltip span');
+  await flat.hover({ position: { x: 120, y: 30 } });
+  const earlyTime = await flatTime.textContent();
+  assert.ok(Number(await selected.getAttribute('cx')) < 150, '跨过左边界的水平段也能悬停');
+  await flat.hover({ position: { x: 480, y: 30 } });
+  assert.notEqual(await flatTime.textContent(), earlyTime);
+  assert.match(await page.locator('#flat-fixture .chart-tooltip').textContent(), /剩余 80%/);
+
+  // 矮窗口的 SVG 有水平留白。按曲线的实际跨度在 01:00～09:00 内移动鼠标。
+  await page.setViewportSize({ width: 1040, height: 620 });
+  const usage = page.locator('#usage-fixture .history-chart');
+  const tooltip = page.locator('#usage-fixture .chart-tooltip');
+  await usage.scrollIntoViewIfNeeded();
+  const plot = await usage.locator('.history-line').boundingBox();
+  const hoverHour = hour => page.mouse.move(plot.x + plot.width * (hour - 1) / 8, plot.y + 10);
+  await hoverHour(6.1);
+  assert.match(await tooltip.textContent(), /06:0\d剩余 90%/);
+  await hoverHour(6.6);
+  assert.match(await tooltip.textContent(), /06:3\d剩余 89%/);
+  await usage.press('ArrowLeft');
+  assert.match(await tooltip.textContent(), /06:30剩余 89%/);
+  await usage.press('ArrowRight');
+  assert.match(await tooltip.textContent(), /09:00剩余 89%/);
+  await usage.press('Escape');
+  assert.ok(await tooltip.isHidden());
 
   await page.setViewportSize({ width: 176, height: 176 });
   await page.goto('http://127.0.0.1:1420/?view=overlay&demo=1');
