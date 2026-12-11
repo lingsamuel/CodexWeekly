@@ -34,19 +34,25 @@ export function resetLabel(seconds: number | null | undefined, format: 'date' | 
   return dateTime(seconds, true);
 }
 
-/** 根据有效窗口定位悬浮窗指针，并用未取整的余量与时间占比判断节奏。 */
-export function quotaPace(quota: QuotaSample | null, now: number) {
+/** 根据有效窗口定位当前时间和可选的未来时刻，并用未取整的余量判断节奏。 */
+export function quotaPace(quota: QuotaSample | null, now: number, markerAt?: number | null) {
   if (!quota) return;
   const remainingMs = resetRemainingMs(quota.resetsAt, now);
   const windowMs = quota.windowMinutes * 60_000;
   if (remainingMs === undefined || remainingMs <= 0 || windowMs <= 0) return;
 
   const timeLeft = Math.min(remainingMs, windowMs);
+  const elapsedAt = (timeLeftMs: number) => (windowMs - timeLeftMs) / windowMs;
+  const untilMarker = resetRemainingMs(markerAt, now);
+  // 以窗口结束时刻为锚点，公告时刻的指针位置不随当前时间移动。
+  const leftAtMarker = untilMarker !== undefined && untilMarker > 0 ? remainingMs - untilMarker : undefined;
+  const markerFraction = leftAtMarker !== undefined && leftAtMarker >= 0 && leftAtMarker <= windowMs
+    ? elapsedAt(leftAtMarker) : undefined;
   const difference = quota.remainingPercent - timeLeft * 100 / windowMs;
   // 额度和时间占比各自换算时可能产生浮点误差，保留平稳区间的端点。
   const tolerance = 5 + 100 * Number.EPSILON;
   const label = difference < -tolerance ? '用量稍快' : difference > tolerance ? '用量稍慢' : '用量平稳';
-  return { elapsedFraction: (windowMs - timeLeft) / windowMs, label };
+  return { elapsedFraction: elapsedAt(timeLeft), markerFraction, label };
 }
 
 export function errorMessage(error: unknown): string {

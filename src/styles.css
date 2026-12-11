@@ -168,7 +168,9 @@ html[data-view="overlay"] #root { width: 100%; height: 100%; }
 .quota-ring--overlay .ring-caption--extra { padding: 1.5px 8px 2px; letter-spacing: 0; }
 .quota-ring--overlay .ring-track, .quota-ring--overlay .ring-value { stroke-width: 6; }
 .ring-day-tick { stroke: #8da598; stroke-width: 1.25; stroke-linecap: round; }
-.ring-pace-pointer { fill: #356656; stroke: #f5faf1; stroke-width: 1.2; stroke-linejoin: round; }
+.ring-pace-pointer, .ring-extra-reset-pointer { stroke: #f5faf1; stroke-width: 1.2; stroke-linejoin: round; }
+.ring-pace-pointer { fill: #356656; }
+.ring-extra-reset-pointer { fill: #ad6a17; }
 .overlay-status { position: absolute; display: flex; gap: 5px; align-items: center; justify-content: center; left: 0; right: 0; bottom: 32px; color: #587263; font-size: 9px; line-height: 10px; min-height: 10px; pointer-events: none; }
 .overlay-status .status-dot { width: 4px; height: 4px; }
 .overlay-status.status-connecting { color: #707c65; }

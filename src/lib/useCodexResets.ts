@@ -22,7 +22,7 @@ const demoExtra = demoMode && new URLSearchParams(window.location.search).get('e
 
 /**
  * 读取 codex-resets.com 的已安排重置并每 10 分钟刷新一次。
- * 外部数据只影响提示文案，失败时静默保留上一次结果，不干扰额度与会话采集。
+ * 外部数据用于重置提示，失败时静默保留上一次结果，不干扰额度与会话采集。
  */
 export function useCodexResets(): CodexResetsState {
   const [state, setState] = useState<CodexResetsState>(() => demoMode

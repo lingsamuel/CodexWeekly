@@ -3,7 +3,7 @@ import { percent } from '../lib/format';
 
 const dayAngles = Array.from({ length: 7 }, (_, day) => day * 360 / 7);
 
-export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFailed = false, caption = '可用额度', captionTone = 'default', elapsedFraction, label = 'WEEKLY', showWeekScale = true }: {
+export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFailed = false, caption = '可用额度', captionTone = 'default', elapsedFraction, extraResetFraction, label = 'WEEKLY', showWeekScale = true }: {
   value?: number;
   variant?: 'overlay' | 'dashboard';
   stale?: boolean;
@@ -12,6 +12,7 @@ export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFai
   /** extra 用于额外重置提示，与额度窗口倒计时区分。 */
   captionTone?: 'default' | 'extra';
   elapsedFraction?: number;
+  extraResetFraction?: number;
   label?: string;
   showWeekScale?: boolean;
 }) {
@@ -35,6 +36,7 @@ export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFai
         {showWeekScale && dayAngles.map(angle => <line key={angle} className="ring-day-tick" x1="84" x2="84" y1="21.5" y2="24" transform={`rotate(${angle} 84 84)`} />)}
         {/* 指针与余量弧共用起点和方向，直接对齐已用额度与已过时间。 */}
         {elapsedFraction !== undefined && <path className="ring-pace-pointer" d="M84 16 L88 24 L84 29 L80 24 Z" transform={`rotate(${elapsedFraction * 360} 84 84)`} />}
+        {extraResetFraction !== undefined && <path className="ring-extra-reset-pointer" d="M84 24.5 L89 31 H79 Z" transform={`rotate(${extraResetFraction * 360} 84 84)`} />}
       </g>}
     </svg>
     <div className="ring-copy"><span className="ring-eyebrow">{label}</span><div className="ring-number">{percent(safeValue)}{safeValue !== undefined && <span>%</span>}</div><span className={`ring-caption ring-caption--${captionTone}`}>{caption}</span></div>

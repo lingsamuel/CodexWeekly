@@ -52,3 +52,16 @@ test('均匀用量指针按已过时间移动，窗口到期后等待有效重�
   assert.equal(quotaPace({ ...sample, resetsAt: null }, now), undefined);
   assert.equal(quotaPace(null, now), undefined);
 });
+
+test('公告时刻固定在当前窗口刻度内，超出窗口或不再是未来时刻时隐藏', () => {
+  const day = 86400;
+  const sample = { recordedAt: now / 1000, remainingPercent: 70, windowMinutes: 10080, resetsAt: resetAfter(6 * day) };
+  const marker = resetAfter(day);
+  assert.equal(quotaPace(sample, now, marker)?.markerFraction, 2 / 7);
+  assert.equal(quotaPace(sample, now + day * 1000 / 2, marker)?.markerFraction, 2 / 7);
+  assert.equal(quotaPace(sample, now + day * 1000, marker)?.markerFraction, undefined);
+  assert.equal(quotaPace(sample, now, resetAfter(6 * day + 1))?.markerFraction, undefined);
+  const futureWindow = { ...sample, resetsAt: resetAfter(8 * day) };
+  assert.equal(quotaPace(futureWindow, now, marker)?.markerFraction, 0);
+  assert.equal(quotaPace(futureWindow, now, marker - 1)?.markerFraction, undefined);
+});

@@ -161,8 +161,10 @@ async function verifySessionDetails(browser) {
   assert.equal(await paceStatus.textContent(), '');
 
   const caption = page.locator('.ring-caption');
+  const extraPointer = page.locator('.ring-extra-reset-pointer');
   await publish({ status: 'online', quota: paceQuota });
   assert.match(await caption.textContent(), /^(\d+天)?\d+小时后重置$/, '没有已安排重置时显示额度窗口倒计时');
+  assert.equal(await extraPointer.count(), 0);
   const scheduled = {
     id: 'scheduled-1', status: 'scheduled', reset_type: 'regular',
     announced_at: '2026-11-13T20:00:00.000Z', scheduled_for: '2026-11-14T08:00:00.000Z',
@@ -172,6 +174,10 @@ async function verifySessionDetails(browser) {
   scheduledReset = scheduled;
   await page.clock.fastForward(600_000);
   await page.waitForFunction(() => document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
+  const extraTransform = await extraPointer.getAttribute('transform');
+  const extraRotation = Number(extraTransform.match(/rotate\(([^ ]+)/)[1]);
+  assert.ok(Math.abs(extraRotation - (24 + 8) * 360 / (7 * 24)) < .01, '额外重置指向站点预期时刻在周刻度上的位置');
+  const paceTransform = await pointer.getAttribute('transform');
   assert.match(await caption.textContent(), /^(\d+天)?\d+小时后额外重置$/, '覆盖时保持倒计时形态');
   assert.notEqual(await caption.evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)', '额外重置使用独立底色');
   assert.ok((await caption.boundingBox()).width < 150, '覆盖文案不超出悬浮窗');
@@ -187,20 +193,25 @@ async function verifySessionDetails(browser) {
   await page.waitForTimeout(150);
   assert.equal(await caption.textContent(), extraText, '读取失败时保留上一次成功的额外重置提示');
   assert.ok((await caption.getAttribute('class')).includes('ring-caption--extra'));
+  assert.equal(await extraPointer.getAttribute('transform'), extraTransform, '额外重置时刻在周刻度上的位置固定');
+  assert.notEqual(await pointer.getAttribute('transform'), paceTransform, '绿色指针继续随当前时间移动');
   resetFailure = false;
   scheduledReset = { ...scheduled, scheduled_for: null };
   await page.clock.fastForward(600_000);
   await page.getByText('额外重置时间待公布', { exact: true }).waitFor();
+  assert.equal(await extraPointer.count(), 0);
   const pendingWidth = (await caption.boundingBox()).width;
   scheduledReset = { ...scheduled, scheduled_for: '2026-11-13T20:00:00.000Z' };
   await page.clock.fastForward(600_000);
   await page.getByText('等待额外重置生效', { exact: true }).waitFor();
+  assert.equal(await extraPointer.count(), 0);
   assert.ok(pendingWidth < 150 && (await caption.boundingBox()).width < 150, '缺失时间与等待生效也不超出悬浮窗');
   await page.screenshot({ path: path.join(output, 'overlay-extra-reset-waiting.png'), omitBackground: true });
   scheduledReset = { ...scheduled, reset_type: 'banked' };
   await page.clock.fastForward(600_000);
   await page.waitForFunction(() => !document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
   assert.match(await caption.textContent(), /^(\d+天)?\d+小时后重置$/, '备用重置券不覆盖额度窗口倒计时');
+  assert.equal(await extraPointer.count(), 0);
   assert.doesNotMatch(await page.locator('.overlay-widget').getAttribute('title'), /codex-resets/);
 
   await badge('working').hover({ force: true });
@@ -417,12 +428,14 @@ async function verifySubscriptionRotation(browser) {
   try {
     await page.route('https://codex-resets.com/**', route => route.abort());
     await page.clock.install();
-    await page.goto('http://127.0.0.1:1420/?view=overlay&demo=1&subscriptions=1');
+    await page.goto('http://127.0.0.1:1420/?view=overlay&demo=1&subscriptions=1&extra=1');
     const front = page.locator('.ring-eyebrow');
+    const extraPointer = page.locator('.ring-extra-reset-pointer');
     const agy = page.locator('.quota-badge--antigravity');
     const grok = page.locator('.quota-badge--grok');
     await agy.waitFor();
     assert.equal(await front.textContent(), 'Codex');
+    await extraPointer.waitFor();
     assert.equal(await agy.locator('.quota-badge-track').count(), 2);
     assert.equal(await grok.locator('.quota-badge-track').count(), 1);
     const agyBox = await agy.boundingBox();
@@ -441,12 +454,15 @@ async function verifySubscriptionRotation(browser) {
     await page.getByRole('tooltip').waitFor({ state: 'detached' });
     await page.clock.fastForward(12_100);
     await page.getByRole('img', { name: 'Antigravity 剩余 95%' }).waitFor();
+    assert.equal(await extraPointer.count(), 0);
     assert.equal(await page.locator('.quota-badge--codex .quota-badge-track').count(), 2);
     await page.clock.fastForward(12_100);
     await page.getByRole('img', { name: 'Grok 剩余 82%' }).waitFor();
+    assert.equal(await extraPointer.count(), 0);
     assert.equal(await page.locator('.session-badge').count(), 2);
     await page.clock.fastForward(12_100);
     await page.getByRole('img', { name: 'Codex 剩余 73%' }).waitFor();
+    await extraPointer.waitFor();
   } finally {
     await page.close();
   }
@@ -537,6 +553,7 @@ async function verifyProductionCsp(browser) {  const repo = fileURLToPath(new UR
     await extraPage.goto(`http://127.0.0.1:${address.port}/?view=overlay&demo=1&extra=1`);
     await extraPage.waitForFunction(() => document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
     assert.match(await extraPage.locator('.ring-caption').textContent(), /^(\d+天)?\d+小时后额外重置$/);
+    await extraPage.locator('.ring-extra-reset-pointer').waitFor();
     assert.deepEqual((await extraPage.evaluate(() => window.__trayCspProbe)).violations, []);
     assert.deepEqual(extraErrors, []);
     await extraPage.screenshot({ path: path.join(output, 'production-csp-overlay-extra.png'), omitBackground: true });

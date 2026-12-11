@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { beginDrag, demoMode, desktopMode, openDashboard, setOverlayHitRegions, setTrayImage, subscribeOverlayEvent } from '../lib/api';
-import { extraResetCaption, extraResetDeadline } from '../lib/codexResets';
+import { extraResetCaption, extraResetDeadline, isExtraReset } from '../lib/codexResets';
 import { errorMessage, quotaPace, resetLabel } from '../lib/format';
 import { useCodexResets } from '../lib/useCodexResets';
 import { useOverlayDetailsWindow } from '../lib/useOverlayDetailsWindow';
@@ -145,18 +145,20 @@ export function Overlay() {
     });
     return () => controller.abort();
   }, [roundedQuota, stale, syncFailed, isCodex, frontName, snapshot.historyRevision]);
-  const pace = quotaPace(front.primary, now);
+  const scheduledReset = isCodex ? resets.scheduled : null;
+  const extraResetAt = isExtraReset(scheduledReset) ? scheduledReset.scheduledFor : undefined;
+  const pace = quotaPace(front.primary, now, extraResetAt);
   const status = syncFailed ? '同步失败' : stale ? '正在连接' : pace?.label;
   // 社区追踪到即时生效的额外重置时，优先提示它；备用重置券不影响额度窗口倒计时。
-  const extraCaption = isCodex ? extraResetCaption(resets.scheduled, now) : null;
+  const extraCaption = extraResetCaption(scheduledReset, now);
   const caption = extraCaption ?? resetLabel(front.primary?.resetsAt, 'countdown', now);
   const dragHint = snapshot.locked ? '已锁定，可从会话气泡拖动' : '拖动调整位置，双击打开面板';
   const widgetTitle = [quotas.length > 1 && frontName, front.groupName,
     actionError ?? front.error ?? (status ? `${dragHint} · ${status}` : dragHint)].filter(Boolean).join(' · ');
   const activationTitle = activationWarning ? ' · 已自动尝试 3 次，周额度重置时间仍在后移' : '';
   // 圆环只放倒计时，绝对最晚时刻和来源放在悬停提示。
-  const title = extraCaption && resets.scheduled
-    ? `${widgetTitle}${activationTitle} · 额外重置（即时生效）· ${extraResetDeadline(resets.scheduled)} · 数据来自 codex-resets.com`
+  const title = extraCaption && scheduledReset
+    ? `${widgetTitle}${activationTitle} · 额外重置（即时生效）· ${extraResetDeadline(scheduledReset)} · 数据来自 codex-resets.com`
     : widgetTitle + activationTitle;
   function startDrag(event: PointerEvent) {
     if (snapshot.locked || event.button !== 0 || event.detail > 1) return;
@@ -178,7 +180,8 @@ export function Overlay() {
       onPointerDown={startDrag} onDoubleClick={() => { if (!snapshot.locked) void openDashboard().catch(showError); }}>
       <QuotaRing value={front.primary?.remainingPercent} variant="overlay" stale={stale} syncFailed={syncFailed}
         label={quotas.length > 1 ? frontName : undefined} showWeekScale={isCodex || front.primary?.windowMinutes === WEEK_MINUTES}
-        caption={caption} captionTone={extraCaption ? 'extra' : 'default'} elapsedFraction={pace?.elapsedFraction} />
+        caption={caption} captionTone={extraCaption ? 'extra' : 'default'} elapsedFraction={pace?.elapsedFraction}
+        extraResetFraction={pace?.markerFraction} />
       {back.length > 0 && <div className="quota-badges" ref={quotaBadges}>
         {back.map(quota => <div className="quota-badge-row" key={quota.provider}>
           <QuotaBadge quota={quota} onPointerEnter={() => hoverBadgeFromDom(quota.provider)}
