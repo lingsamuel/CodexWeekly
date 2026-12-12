@@ -21,7 +21,7 @@ const ROTATION_MS = 12_000;
 
 export function Overlay() {
   const snapshot = useSnapshot();
-  const resets = useCodexResets();
+  const resets = useCodexResets(snapshot.earlyWeeklyResetAt);
   const ringHost = useRef<HTMLDivElement>(null);
   const workingBadge = useRef<HTMLSpanElement>(null);
   const completedBadge = useRef<HTMLSpanElement>(null);
@@ -161,7 +161,7 @@ export function Overlay() {
     });
     return () => controller.abort();
   }, [roundedQuota, stale, syncFailed, isCodex, frontName, snapshot.historyRevision]);
-  const scheduledReset = isCodex ? resets.scheduled : null;
+  const scheduledReset = isCodex && resets.confirmedAt === null ? resets.scheduled : null;
   const extraResetAt = isExtraReset(scheduledReset) ? scheduledReset.scheduledFor : undefined;
   const pace = quotaPace(front.primary, now, extraResetAt);
   const status = syncFailed ? '同步失败' : stale ? '正在连接' : (pace?.extra?.label ?? pace?.label);

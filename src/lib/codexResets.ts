@@ -7,7 +7,7 @@ export type ResetType = 'regular' | 'banked';
 export interface ScheduledReset {
   id: string;
   type: ResetType;
-  /** 最晚预期时刻（Unix 秒）。站点无法确定时为 null，不代表没有安排。 */
+  /** 社区预估时刻（Unix 秒）。站点无法确定时为 null，不代表没有安排。 */
   scheduledFor: number | null;
   announcedAt: number;
   text: string;
@@ -65,15 +65,21 @@ export function isExtraReset(reset: ScheduledReset | null | undefined): reset is
   return reset?.type === 'regular';
 }
 
+/** 仅用公告发布后本账号实际提前恢复的周窗口确认这条即时重置。 */
+export function confirmedExtraResetAt(reset: ScheduledReset | null, earlyWeeklyResetAt: number | null): number | null {
+  return isExtraReset(reset) && earlyWeeklyResetAt != null && earlyWeeklyResetAt >= reset.announcedAt
+    ? earlyWeeklyResetAt : null;
+}
+
 /** 预期时刻按本地时区显示；站点没有给出时刻时不换算、不猜测。 */
 export function scheduledTimeLabel(reset: ScheduledReset, now: number): string {
   if (reset.scheduledFor === null) return '时间待公布';
   return reset.scheduledFor * 1000 <= now ? '等待生效' : dateTime(reset.scheduledFor, true);
 }
 
-/** 悬停提示展示站点换算出的绝对最晚时刻，与圆环上的倒计时互补。 */
+/** 悬停提示展示站点预估的本地时刻，实际重置可能更晚。 */
 export function extraResetDeadline(reset: ScheduledReset): string {
-  return reset.scheduledFor === null ? '时间待公布' : `最晚 ${dateTime(reset.scheduledFor, true)}`;
+  return reset.scheduledFor === null ? '时间待公布' : `预计 ${dateTime(reset.scheduledFor, true)}`;
 }
 
 /** 已安排即时重置时替换圆环倒计时，并保持倒计时形态便于一眼判断还剩多久。 */

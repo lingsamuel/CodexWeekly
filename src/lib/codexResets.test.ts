@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dateTime } from './format.ts';
 import {
+  confirmedExtraResetAt,
   extraResetCaption,
   extraResetDeadline,
   isExtraReset,
@@ -97,8 +98,19 @@ test('预期时刻缺失或已过时给出等待提示，不自行推算执行',
   assert.equal(scheduledTimeLabel(reset({ scheduledFor: later }), now), dateTime(later, true));
   assert.equal(extraResetCaption(reset({ scheduledFor: null }), now), '额外重置时间待公布');
   assert.equal(extraResetCaption(reset({ scheduledFor: Math.floor(now / 1000) - 1 }), now), '等待额外重置生效');
-  assert.equal(extraResetDeadline(reset()), `最晚 ${dateTime(later, true)}`);
+  assert.equal(extraResetDeadline(reset()), `预计 ${dateTime(later, true)}`);
   assert.equal(extraResetDeadline(reset({ scheduledFor: null })), '时间待公布');
+});
+
+test('实际重置可以早于或晚于预估时间，旧周期不能消除新公告或备用券', () => {
+  const scheduled = reset();
+  assert.equal(confirmedExtraResetAt(scheduled, null), null);
+  assert.equal(confirmedExtraResetAt(scheduled, scheduled.announcedAt - 1), null);
+  assert.equal(confirmedExtraResetAt(scheduled, later - 60), later - 60);
+  assert.equal(confirmedExtraResetAt(scheduled, later + 60), later + 60);
+  assert.equal(confirmedExtraResetAt(reset({ scheduledFor: null }), later), later);
+  assert.equal(confirmedExtraResetAt(reset({ type: 'banked' }), later), null);
+  assert.equal(confirmedExtraResetAt(null, later), null);
 });
 
 test('请求地址携带时间戳以避开 CDN 长缓存', () => {

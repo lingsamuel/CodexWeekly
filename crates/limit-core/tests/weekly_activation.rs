@@ -49,6 +49,63 @@ fn natural_and_early_resets_are_detected_from_the_same_pattern() {
 }
 
 #[test]
+fn early_reset_survives_consumption_restart_and_source_change() {
+    let directory = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let db = directory.path().join("weekly.sqlite3");
+    let store = Store::open(&db).unwrap();
+    // 12 月 12 日，旧周期的最后一次确认比新周期起点早 31 秒，首次看到满额晚 31 秒。
+    let start = 1_797_048_111;
+    let old_end = 1_797_584_915;
+    for at in [start - 153, start - 31] {
+        observe(&store, "wsl", &quota("a", at, 25.0, old_end));
+    }
+    let restored = quota("a", start + 31, 100.0, start + WEEK);
+    observe(&store, "wsl", &restored);
+    assert_eq!(store.early_weekly_reset_at(&restored).unwrap(), Some(start));
+    observe(&store, "wsl", &quota("a", start + 92, 100.0, start + WEEK));
+    drop(store);
+
+    let store = Store::open(&db).unwrap();
+    let cached = store.latest_for_source("wsl").unwrap().unwrap();
+    assert_eq!(store.early_weekly_reset_at(&cached).unwrap(), Some(start));
+    let used = quota("a", start + 160, 98.0, start + WEEK);
+    observe(&store, "windows", &used);
+    assert_eq!(store.early_weekly_reset_at(&used).unwrap(), Some(start));
+    let other = quota("b", start + 165, 100.0, start + WEEK);
+    observe(&store, "windows", &other);
+    assert_eq!(store.early_weekly_reset_at(&other).unwrap(), None);
+}
+
+#[test]
+fn early_reset_requires_recovery_and_a_new_window_before_the_old_one_expires() {
+    for (old_percent, old_end, new_percent, new_end, expected) in [
+        (25.0, RESET, 100.0, RESET + WEEK, None),
+        (25.0, RESET + 86400, 100.0, RESET + 86401, None),
+        (25.0, RESET + 86400, 100.0, RESET + WEEK - 3600, None),
+        (100.0, RESET + WEEK - 60, 100.0, RESET + WEEK, None),
+        (25.0, RESET + 86400, 24.0, RESET + WEEK, None),
+        (25.0, RESET + 86400, 97.0, RESET + WEEK, Some(RESET)),
+    ] {
+        let store = Store::memory().unwrap();
+        observe(&store, "wsl", &quota("a", RESET - 60, old_percent, old_end));
+        let current = quota("a", RESET + 1, new_percent, new_end);
+        observe(&store, "wsl", &current);
+        assert_eq!(store.early_weekly_reset_at(&current).unwrap(), expected);
+    }
+}
+
+#[test]
+fn rolling_estimates_do_not_move_the_original_recovery_forward() {
+    let store = Store::memory().unwrap();
+    observe(&store, "wsl", &quota("a", RESET - 60, 42.0, RESET + 86400));
+    for at in [RESET + 1, RESET + 32, RESET + 120] {
+        let current = rolling("a", at);
+        observe(&store, "wsl", &current);
+        assert_eq!(store.early_weekly_reset_at(&current).unwrap(), Some(RESET));
+    }
+}
+
+#[test]
 fn full_allowance_alone_isnt_evidence_of_a_reset_or_still_rolling() {
     let store = Store::memory().unwrap();
     observe(&store, "windows", &rolling("unobserved", RESET));

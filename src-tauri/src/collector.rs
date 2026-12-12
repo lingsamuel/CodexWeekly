@@ -108,7 +108,7 @@ pub fn start(app: AppHandle) {
                         let decision = record_quota(&mut data, &source, &quota);
                         let candidate =
                             (decision == ActivationDecision::Send).then(|| (source, quota.clone()));
-                        data.quota = Some(quota);
+                        data.set_quota(Some(quota));
                         data.codex_short = short;
                         (decision, candidate)
                     }

@@ -132,6 +132,7 @@ pub fn run() {
                     source_revision: 0,
                     history_revision: 0,
                     quota: None,
+                    early_weekly_reset_at: None,
                     codex_short: None,
                     subscriptions: subscriptions::initial_snapshots(),
                     status: "connecting",

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { demoMode } from './api';
-import { demoScheduledReset, parseScheduledReset, statusRequestUrl } from './codexResets';
+import { confirmedExtraResetAt, demoScheduledReset, parseScheduledReset, statusRequestUrl } from './codexResets';
 import type { ScheduledReset } from './codexResets';
 
 export interface CodexResetsState {
@@ -24,7 +24,7 @@ const demoExtra = demoMode && new URLSearchParams(window.location.search).get('e
  * 读取 codex-resets.com 的已安排重置并每 10 分钟刷新一次。
  * 外部数据用于重置提示，失败时静默保留上一次结果，不干扰额度与会话采集。
  */
-export function useCodexResets(): CodexResetsState {
+export function useCodexResets(earlyWeeklyResetAt: number | null) {
   const [state, setState] = useState<CodexResetsState>(() => demoMode
     ? { scheduled: demoExtra ? demoScheduledReset() : null, fetchedAt: Date.now(), failed: false }
     : { scheduled: null, fetchedAt: null, failed: false });
@@ -49,5 +49,6 @@ export function useCodexResets(): CodexResetsState {
     timer = window.setInterval(() => void load(), pollIntervalMs);
     return () => { active = false; window.clearInterval(timer); };
   }, []);
-  return state;
+  // 每次额度快照变化都重新匹配公告，无需等下一次社区轮询，也不改写其他账号的公告。
+  return { ...state, confirmedAt: confirmedExtraResetAt(state.scheduled, earlyWeeklyResetAt) };
 }

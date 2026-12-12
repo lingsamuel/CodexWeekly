@@ -35,7 +35,7 @@ async function verifySessionDetails(browser) {
     const callbacks = new Map();
     let callbackId = 0;
     let snapshot = {
-      sourceRevision: 1, historyRevision: 1,
+      sourceRevision: 1, historyRevision: 1, earlyWeeklyResetAt: null,
       sessions: { working: working.length, unreadCompleted: completed.length, workingDetails: working, unreadCompletedDetails: completed, observedAt: 1 },
       sessionError: null, quota: null, status: 'online', error: null, locked: false, overlayVisible: true,
       settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true },
@@ -184,7 +184,7 @@ async function verifySessionDetails(browser) {
   assert.notEqual(await caption.evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)', '额外重置使用独立底色');
   assert.ok((await caption.boundingBox()).width < 150, '覆盖文案不超出悬浮窗');
   const extraTitle = await page.locator('.overlay-widget').getAttribute('title');
-  assert.match(extraTitle, /最晚 \d{2}\/\d{2} \d{2}:\d{2}/, '悬停提示给出站点换算的绝对时刻');
+  assert.match(extraTitle, /预计 \d{2}\/\d{2} \d{2}:\d{2}/, '悬停提示说明时间是社区预估');
   assert.match(extraTitle, /数据来自 codex-resets\.com/);
   await page.screenshot({ path: path.join(output, 'overlay-extra-reset.png'), omitBackground: true });
   const extraText = await caption.textContent();
@@ -209,7 +209,8 @@ async function verifySessionDetails(browser) {
   await page.getByText('额外重置时间待公布', { exact: true }).waitFor();
   assert.equal(await extraPointer.count(), 0);
   const pendingWidth = (await caption.boundingBox()).width;
-  scheduledReset = { ...scheduled, scheduled_for: '2026-11-13T20:00:00.000Z' };
+  const delayed = { ...scheduled, scheduled_for: '2026-11-14T00:38:00.000Z' };
+  scheduledReset = delayed;
   await page.clock.fastForward(600_000);
   await page.getByText('等待额外重置生效', { exact: true }).waitFor();
   assert.equal(await extraPointer.count(), 0);
@@ -217,6 +218,22 @@ async function verifySessionDetails(browser) {
   assert.equal(await page.locator('.ring-number').textContent(), '70%', '预估时间已过不改变实际额度');
   assert.ok(pendingWidth < 150 && (await caption.boundingBox()).width < 150, '缺失时间与等待生效也不超出悬浮窗');
   await page.screenshot({ path: path.join(output, 'overlay-extra-reset-waiting.png'), omitBackground: true });
+
+  // 社区安排仍在。当前账号的重置证据应立即生效，切换账号后不能沿用。
+  const recordedAt = await page.evaluate(() => Math.floor(Date.now() / 1000));
+  const earlyWeeklyResetAt = recordedAt - 31;
+  const restored = { ...paceQuota, recordedAt, remainingPercent: 100, resetsAt: earlyWeeklyResetAt + 7 * 86400 };
+  await publish({ quota: restored, earlyWeeklyResetAt });
+  await page.getByText('6天23小时后重置', { exact: true }).waitFor();
+  assert.equal(await page.locator('.ring-number').textContent(), '100%');
+  assert.doesNotMatch(await page.locator('.overlay-widget').getAttribute('title'), /codex-resets/);
+  await page.screenshot({ path: path.join(output, 'overlay-extra-reset-confirmed.png'), omitBackground: true });
+  await page.clock.fastForward(600_000);
+  await publish({ quota: { ...restored, recordedAt: recordedAt + 600, remainingPercent: 97 } });
+  await page.getByRole('img', { name: 'Weekly 剩余 97%' }).waitFor();
+  assert.equal(await caption.textContent(), '6天23小时后重置');
+  await publish({ quota: paceQuota, earlyWeeklyResetAt: null, historyRevision: 2 });
+  await page.getByText('等待额外重置生效', { exact: true }).waitFor();
   scheduledReset = { ...scheduled, reset_type: 'banked' };
   await page.clock.fastForward(600_000);
   await page.waitForFunction(() => !document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
@@ -395,6 +412,7 @@ async function verifySessionDetails(browser) {
   await page.getByRole('img', { name: 'Codex 剩余 70%' }).waitFor();
   await publish({ subscriptions: [] });
 
+  scheduledReset = delayed;
   await page.setViewportSize({ width: 1040, height: 760 });
   await page.goto('http://127.0.0.1:1420/');
   const source = page.getByLabel('Codex 来源');
@@ -431,6 +449,14 @@ async function verifySessionDetails(browser) {
   const saved = await page.evaluate(() => window.__sessionFixture.calls.find(call => call.command === 'update_settings'));
   assert.equal(saved.args.settings.source, 'windows', '没有 WSL 发行版时也可以保存 Windows 本机来源');
   assert.equal(saved.args.settings.autoStartWeeklyWindow, false);
+
+  const resetPanel = page.getByRole('region', { name: '社区追踪的额外重置' });
+  await resetPanel.getByText('等待生效', { exact: true }).waitFor();
+  await publish({ quota: restored, earlyWeeklyResetAt });
+  await resetPanel.getByText('本账号已重置', { exact: true }).waitFor();
+  assert.equal(await resetPanel.getByText('等待生效', { exact: true }).count(), 0);
+  assert.equal(await resetPanel.getByText('新窗口起点').count(), 1);
+  await resetPanel.screenshot({ path: path.join(output, 'dashboard-extra-reset-confirmed.png') });
 
   assert.deepEqual(errors, []);
   await page.close();

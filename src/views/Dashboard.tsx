@@ -22,10 +22,11 @@ const emptyHistory: HistoryPoint[] = [];
 
 export function Dashboard() {
   const snapshot = useSnapshot();
-  const resets = useCodexResets();
-  const scheduled = resets.scheduled;
+  const resets = useCodexResets(snapshot.earlyWeeklyResetAt);
+  const { scheduled, confirmedAt } = resets;
   const resetSourceUrl = scheduled?.sourceUrl ?? null;
-  const resetState = resets.fetchedAt === null ? (resets.failed ? '暂时不可用' : '读取中') : scheduled ? '已安排' : '未安排';
+  const resetState = resets.fetchedAt === null ? (resets.failed ? '暂时不可用' : '读取中')
+    : confirmedAt !== null ? '本账号已重置' : scheduled ? '已安排' : '未安排';
   const [hours, setHours] = useState(24);
   const [historyResult, setHistoryResult] = useState<HistoryResult | null>(null);
   const [historyPending, setHistoryPending] = useState(false);
@@ -132,11 +133,13 @@ export function Dashboard() {
       <div className="extra-reset-head">
         <span className="extra-reset-mark"><Icon name="refresh" size={18} /></span>
         <div className="extra-reset-heading"><h2 id="extra-reset-title">社区追踪的额外重置</h2><p>Codex Resets 跟踪 @thsottiaux 的重置公告</p></div>
-        <span className={`extra-reset-pill ${scheduled ? 'is-scheduled' : ''}`}>{resetState}</span>
+        <span className={`extra-reset-pill ${scheduled && confirmedAt === null ? 'is-scheduled' : ''}`}>{resetState}</span>
       </div>
       {scheduled ? <div className="extra-reset-body">
         <div className="extra-reset-stat"><span>类型</span><strong>{resetTypeLabel(scheduled.type)}</strong></div>
-        <div className="extra-reset-stat"><span>预期时间</span><strong>{scheduledTimeLabel(scheduled, Date.now())}</strong></div>
+        <div className="extra-reset-stat">{confirmedAt === null
+          ? <><span>预计时间</span><strong>{scheduledTimeLabel(scheduled, Date.now())}</strong></>
+          : <><span>新窗口起点</span><strong>{dateTime(confirmedAt, true)}</strong></>}</div>
         <div className="extra-reset-announcement">
           <span>公告 · {dateTime(scheduled.announcedAt, true)}</span>
           <p title={scheduled.text}>{scheduled.text || '公告未包含正文。'}</p>

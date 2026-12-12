@@ -45,6 +45,42 @@ fn continues_rolling(previous: &QuotaSample, current: &QuotaSample) -> bool {
 }
 
 impl Store {
+    /// 从同账号已保存的周额度读取最近一次提前恢复的新窗口起点，供社区公告匹配。
+    pub fn early_weekly_reset_at(&self, quota: &ParsedQuota) -> rusqlite::Result<Option<i64>> {
+        // 同值段的尾部可能已变成另一条滚动预估。用旧段末次确认对比新段首次读数，
+        // 只在原周期尚未到期且两次采样之间开启了新周期时认定为提前恢复。
+        self.account_query(
+            ", changes AS (
+               SELECT recorded_at, remaining_percent, resets_at, window_minutes,
+                      resets_at - ?3 AS started_at,
+                      lag(last_at) OVER history AS previous_at,
+                      lag(last_resets_at) OVER history AS previous_end,
+                      lag(remaining_percent) OVER history AS previous_remaining,
+                      lag(window_minutes) OVER history AS previous_minutes
+               FROM samples
+               WHERE account_key IN (SELECT key FROM account_history) AND recorded_at<=?2
+               WINDOW history AS (ORDER BY recorded_at, rowid)
+             )
+             SELECT min(started_at, recorded_at) FROM changes
+             WHERE window_minutes=?4 AND previous_minutes=?4
+               AND remaining_percent>previous_remaining AND previous_end>recorded_at
+               AND resets_at>previous_end+?5 AND previous_at<recorded_at
+               AND started_at BETWEEN previous_at-?5 AND recorded_at+?5
+             ORDER BY recorded_at DESC LIMIT 1",
+        )?
+        .query_row(
+            params![
+                quota.account_key,
+                quota.sample.recorded_at,
+                WEEK_SECONDS,
+                WEEK_MINUTES,
+                CLOCK_TOLERANCE as i64
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+    }
+
     /// 仅合并已由 Codex 账号信息确认过的同一身份。
     pub fn same_quota_account(&self, expected: &str, actual: &str) -> rusqlite::Result<bool> {
         self.account_query("SELECT EXISTS(SELECT 1 FROM account_history WHERE key=?2)")?

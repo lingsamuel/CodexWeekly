@@ -61,6 +61,7 @@ export interface AppSnapshot {
   sessions: SessionCounts | null;
   sessionError: string | null;
   quota: QuotaSample | null;
+  earlyWeeklyResetAt: number | null;
   codexShort: QuotaSample | null;
   subscriptions: SubscriptionSnapshot[];
   status: 'connecting' | 'online' | 'offline';

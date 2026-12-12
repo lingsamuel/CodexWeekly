@@ -27,6 +27,7 @@ pub struct AppData {
     pub source_revision: u64,
     pub history_revision: u64,
     pub quota: Option<ParsedQuota>,
+    pub early_weekly_reset_at: Option<i64>,
     pub codex_short: Option<QuotaSample>,
     pub subscriptions: [SubscriptionSnapshot; 2],
     pub status: &'static str,
@@ -53,6 +54,7 @@ pub struct AppSnapshot {
     pub source_revision: u64,
     pub history_revision: u64,
     pub quota: Option<QuotaSample>,
+    pub early_weekly_reset_at: Option<i64>,
     pub codex_short: Option<QuotaSample>,
     pub subscriptions: Vec<SubscriptionSnapshot>,
     pub status: &'static str,
@@ -66,6 +68,16 @@ pub struct AppSnapshot {
     pub sessions: Option<SessionCounts>,
     pub session_error: Option<String>,
     pub activation: Option<ActivationStatus>,
+}
+
+impl AppData {
+    /// 读取缓存和实时采样时一并切换账号的重置证据，避免每次会话通知都查询历史。
+    pub fn set_quota(&mut self, quota: Option<ParsedQuota>) {
+        self.early_weekly_reset_at = quota
+            .as_ref()
+            .and_then(|current| self.store.early_weekly_reset_at(current).ok().flatten());
+        self.quota = quota;
+    }
 }
 
 impl AppState {
@@ -82,12 +94,13 @@ impl AppState {
             data.source = result.as_ref().ok().cloned();
             data.source_revision += 1;
             data.history_revision += 1;
-            data.quota = data.source.as_ref().and_then(|source| {
+            let cached = data.source.as_ref().and_then(|source| {
                 data.store
                     .latest_for_source(source.cache_key())
                     .ok()
                     .flatten()
             });
+            data.set_quota(cached);
             data.sessions = None;
             data.codex_short = None;
             data.session_error = None;
@@ -107,6 +120,7 @@ impl AppState {
             source_revision: data.source_revision,
             history_revision: data.history_revision,
             quota: data.quota.as_ref().map(|quota| quota.sample.clone()),
+            early_weekly_reset_at: data.early_weekly_reset_at,
             codex_short: data.codex_short.clone(),
             subscriptions: data
                 .subscriptions
