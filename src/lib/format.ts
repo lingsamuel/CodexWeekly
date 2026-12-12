@@ -15,17 +15,21 @@ function resetRemainingMs(seconds: number | null | undefined, now: number) {
   return seconds == null || !Number.isFinite(seconds) ? undefined : seconds * 1000 - now;
 }
 
-/** 剩余时间只按完整小时换算；不足一天省略 0 天，最后不足一小时显示“不到1小时”。 */
+/** 普通与额外重置共用。调用方先处理到期状态，最后六小时按完整分钟显示。 */
 export function countdownText(remainingMs: number): string {
   const hours = Math.floor(remainingMs / 3600_000);
-  if (hours < 1) return '不到1小时';
+  if (remainingMs <= 6 * 3600_000) {
+    const minutes = Math.floor(remainingMs / 60_000);
+    if (minutes < 1) return '不到1分钟';
+    return hours === 0 ? `${minutes}分钟` : `${hours}时${minutes % 60}分`;
+  }
   if (hours < 24) return `${hours}小时`;
   const days = Math.floor(hours / 24);
   const rest = hours % 24;
   return rest === 0 ? `${days}天` : `${days}天${rest}小时`;
 }
 
-// 两种显示共用服务时间和到期规则；倒计时只展示完整小时，不推断额度已重置。
+/** 日期和倒计时共用服务时间和到期规则，到时等待服务确认。 */
 export function resetLabel(seconds: number | null | undefined, format: 'date' | 'countdown' = 'date', now = Date.now()): string {
   const remainingMs = resetRemainingMs(seconds, now);
   if (remainingMs === undefined) return '等待服务返回';

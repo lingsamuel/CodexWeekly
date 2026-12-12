@@ -5,11 +5,21 @@ import { dateTime, quotaPace, resetLabel } from './format.ts';
 const now = 1_800_000_000_000;
 const resetAfter = (seconds: number) => now / 1000 + seconds;
 
-test('重置倒计时将剩余完整小时拆为天和小时', () => {
+test('超过六小时的重置倒计时仍按完整小时拆为天和小时', () => {
   assert.equal(resetLabel(resetAfter(2 * 86400 + 3 * 3600 + 3599), 'countdown', now), '2天3小时后重置');
   assert.equal(resetLabel(resetAfter(86400), 'countdown', now), '1天后重置');
   assert.equal(resetLabel(resetAfter(23 * 3600), 'countdown', now), '23小时后重置');
-  assert.equal(resetLabel(resetAfter(3599), 'countdown', now), '不到1小时后重置');
+  assert.equal(resetLabel(resetAfter(6 * 3600 + 1), 'countdown', now), '6小时后重置');
+});
+
+test('六小时内的重置倒计时按完整分钟显示，最后一分钟不提前报到期', () => {
+  const resetsAt = resetAfter(6 * 3600);
+  assert.equal(resetLabel(resetsAt, 'countdown', now), '6时0分后重置');
+  assert.equal(resetLabel(resetsAt, 'countdown', now + 60_000), '5时59分后重置');
+  assert.equal(resetLabel(resetAfter(3600 + 5 * 60 + 59), 'countdown', now), '1时5分后重置');
+  assert.equal(resetLabel(resetAfter(3599), 'countdown', now), '59分钟后重置');
+  assert.equal(resetLabel(resetAfter(60), 'countdown', now), '1分钟后重置');
+  assert.equal(resetLabel(resetAfter(59), 'countdown', now), '不到1分钟后重置');
 });
 
 test('重置倒计时随当前时间减少，到期后等待服务确认', () => {

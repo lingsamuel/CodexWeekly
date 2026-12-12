@@ -78,9 +78,17 @@ test('只有即时生效的重置覆盖倒计时，备用重置券不覆盖', ()
   assert.equal(extraResetCaption(reset(), now), '14小时后额外重置');
   assert.equal(extraResetCaption(reset({ scheduledFor: Math.floor(now / 1000) + 2 * 86400 + 3 * 3600 + 3599 }), now), '2天3小时后额外重置');
   assert.equal(extraResetCaption(reset({ scheduledFor: Math.floor(now / 1000) + 2 * 86400 }), now), '2天后额外重置');
-  assert.equal(extraResetCaption(reset({ scheduledFor: Math.floor(now / 1000) + 60 }), now), '不到1小时后额外重置');
   assert.equal(extraResetCaption(reset({ type: 'banked' }), now), undefined);
   assert.equal(extraResetCaption(null, now), undefined);
+});
+
+test('额外重置按分钟倒计时，预估时间到了仍保留等待提示', () => {
+  const scheduled = reset({ scheduledFor: now / 1000 + 2 * 3600 + 15 * 60 });
+  const due = scheduled.scheduledFor! * 1000;
+  assert.equal(extraResetCaption(scheduled, now), '2时15分后额外重置');
+  assert.equal(extraResetCaption(scheduled, due - 60_000), '1分钟后额外重置');
+  assert.equal(extraResetCaption(scheduled, due - 1), '不到1分钟后额外重置');
+  assert.equal(extraResetCaption(scheduled, due), '等待额外重置生效');
 });
 
 test('预期时刻缺失或已过时给出等待提示，不自行推算执行', () => {

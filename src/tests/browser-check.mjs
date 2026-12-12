@@ -213,6 +213,8 @@ async function verifySessionDetails(browser) {
   await page.clock.fastForward(600_000);
   await page.getByText('等待额外重置生效', { exact: true }).waitFor();
   assert.equal(await extraPointer.count(), 0);
+  assert.equal(await paceStatus.textContent(), '用量稍快', '预估时间已过时恢复正常周节奏');
+  assert.equal(await page.locator('.ring-number').textContent(), '70%', '预估时间已过不改变实际额度');
   assert.ok(pendingWidth < 150 && (await caption.boundingBox()).width < 150, '缺失时间与等待生效也不超出悬浮窗');
   await page.screenshot({ path: path.join(output, 'overlay-extra-reset-waiting.png'), omitBackground: true });
   scheduledReset = { ...scheduled, reset_type: 'banked' };
@@ -587,7 +589,9 @@ async function verifyProductionCsp(browser) {  const repo = fileURLToPath(new UR
     await productionPage.getByText('2天23小时后重置', { exact: true }).waitFor();
     assert.notEqual(await pointer.getAttribute('transform'), pointerBefore);
     assert.equal(await productionPage.evaluate(() => window.__trayCspProbe.renders.length), probe.renders.length);
-    await productionPage.clock.fastForward(71 * 3600_000);
+    await productionPage.clock.fastForward(65 * 3600_000);
+    await productionPage.getByText('6时0分后重置', { exact: true }).waitFor();
+    await productionPage.clock.fastForward(6 * 3600_000);
     await productionPage.getByText('等待新的额度窗口', { exact: true }).waitFor();
     assert.equal(await productionPage.locator('.ring-pace-pointer').count(), 0);
     assert.equal(await productionPage.locator('.overlay-status').textContent(), '');
@@ -601,9 +605,16 @@ async function verifyProductionCsp(browser) {  const repo = fileURLToPath(new UR
     await extraPage.waitForFunction(() => document.querySelector('.ring-caption')?.classList.contains('ring-caption--extra'));
     assert.match(await extraPage.locator('.ring-caption').textContent(), /^(\d+天)?\d+小时后额外重置$/);
     await extraPage.locator('.ring-extra-reset-pointer').waitFor();
+    await extraPage.clock.fastForward(20 * 3600_000 + 60_000);
+    await extraPage.getByText('5时59分后额外重置', { exact: true }).waitFor();
+    await extraPage.screenshot({ path: path.join(output, 'production-csp-overlay-extra.png'), omitBackground: true });
+    await extraPage.clock.fastForward(60_000);
+    await extraPage.getByText('5时58分后额外重置', { exact: true }).waitFor();
+    await extraPage.clock.fastForward(358 * 60_000);
+    await extraPage.getByText('等待额外重置生效', { exact: true }).waitFor();
+    assert.equal(await extraPage.locator('.ring-extra-reset-pointer').count(), 0);
     assert.deepEqual((await extraPage.evaluate(() => window.__trayCspProbe)).violations, []);
     assert.deepEqual(extraErrors, []);
-    await extraPage.screenshot({ path: path.join(output, 'production-csp-overlay-extra.png'), omitBackground: true });
     return { cspViolations: probe.violations.length, automaticRgbaBytes: probe.renders.at(-1).bytes, blobsRevoked: probe.blobsRevoked };
   } finally {
     await context.close();
@@ -684,10 +695,11 @@ try {
   await usage.scrollIntoViewIfNeeded();
   const plot = await usage.locator('.history-line').boundingBox();
   const hoverHour = hour => page.mouse.move(plot.x + plot.width * (hour - 1) / 8, plot.y + 10);
+  // 鼠标移动返回时，React 可能还没把这次悬停的读数绘制出来。
   await hoverHour(6.1);
-  assert.match(await tooltip.textContent(), /06:0\d剩余 90%/);
+  await tooltip.filter({ hasText: /06:0\d剩余 90%/ }).waitFor();
   await hoverHour(6.6);
-  assert.match(await tooltip.textContent(), /06:3\d剩余 89%/);
+  await tooltip.filter({ hasText: /06:3\d剩余 89%/ }).waitFor();
   await usage.press('ArrowLeft');
   assert.match(await tooltip.textContent(), /06:30剩余 89%/);
   await usage.press('ArrowRight');
