@@ -241,7 +241,7 @@ impl Store {
         account: &str,
         range: &Range<i64>,
     ) -> rusqlite::Result<(Option<f64>, bool)> {
-        let points = self.history_points(account, 0, i64::MAX)?;
+        let points = self.history(account, 0, i64::MAX)?;
         let mut used = None;
         let mut partial = points
             .first()

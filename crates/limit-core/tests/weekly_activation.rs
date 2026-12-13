@@ -263,7 +263,7 @@ fn a_long_full_window_keeps_reset_evidence_without_growing_history() {
             ActivationDecision::Send
         );
     }
-    let points = store.history("a", RESET, first + 200, 1200).unwrap();
+    let points = store.history("a", RESET, first + 200).unwrap();
     assert_eq!(points.len(), 2);
     assert_eq!(
         points.last().unwrap().sample,

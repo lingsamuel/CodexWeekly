@@ -30,22 +30,16 @@ fn confirmed_personal_identity_shares_legacy_history_without_merging_conflicting
         .record_for_source("windows", &quota("legacy-email", 100, 79.0, 1000), false)
         .unwrap();
     for account in ["current-id", "legacy-email"] {
-        let points = store.history(account, 0, 200, 1200).unwrap();
+        let points = store.history(account, 0, 200).unwrap();
         assert_eq!(points.len(), 3);
         assert_eq!(points[1].sample.remaining_percent, 80.0);
     }
     let mut different = quota("different-id", 130, 50.0, 1000);
     different.personal_email_key = Some("legacy-email".into());
     store.record_for_source("wsl", &different, false).unwrap();
-    assert_eq!(store.history("current-id", 0, 200, 1200).unwrap().len(), 2);
-    assert_eq!(
-        store.history("different-id", 0, 200, 1200).unwrap().len(),
-        1
-    );
-    assert_eq!(
-        store.history("legacy-email", 0, 200, 1200).unwrap().len(),
-        2
-    );
+    assert_eq!(store.history("current-id", 0, 200).unwrap().len(), 2);
+    assert_eq!(store.history("different-id", 0, 200).unwrap().len(), 1);
+    assert_eq!(store.history("legacy-email", 0, 200).unwrap().len(), 2);
 }
 
 #[test]
@@ -54,7 +48,7 @@ fn history_is_isolated_by_account_and_sorted() {
     store.record(&quota("a", 100, 80.0, 1000)).unwrap();
     store.record(&quota("b", 110, 50.0, 1000)).unwrap();
     store.record(&quota("a", 120, 75.0, 1000)).unwrap();
-    let points = store.history("a", 90, 200, 1200).unwrap();
+    let points = store.history("a", 90, 200).unwrap();
     assert_eq!(points.len(), 2);
     assert_eq!(points[0].sample.remaining_percent, 80.0);
     assert_eq!(points[1].sample.recorded_at, 120);
@@ -63,7 +57,7 @@ fn history_is_isolated_by_account_and_sorted() {
         "切回原账号后必须开始新段"
     );
     assert_eq!(store.latest().unwrap().unwrap().account_key, "a");
-    assert_eq!(store.history("a", 115, 200, 1200).unwrap().len(), 1);
+    assert_eq!(store.history("a", 115, 200).unwrap().len(), 1);
 }
 
 #[test]
@@ -91,19 +85,10 @@ fn sources_share_account_history_and_keep_their_own_last_readings() {
     assert_eq!(windows.sample.remaining_percent, 75.0);
     assert_eq!(debian.account_key, "b");
     assert_eq!(
-        store
-            .history(&windows.account_key, 0, 200, 1200)
-            .unwrap()
-            .len(),
+        store.history(&windows.account_key, 0, 200).unwrap().len(),
         3
     );
-    assert_eq!(
-        store
-            .history(&debian.account_key, 0, 200, 1200)
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(store.history(&debian.account_key, 0, 200).unwrap().len(), 1);
 
     store.prune(110).unwrap();
     assert!(store.latest_for_source("windows").unwrap().is_none());
@@ -121,28 +106,60 @@ fn reset_and_offline_gaps_split_chart_segments() {
     ] {
         store.record(&q).unwrap();
     }
-    let points = store.history("a", 0, 3000, 1200).unwrap();
+    let points = store.history("a", 0, 3000).unwrap();
     assert_eq!(points[0].segment, points[1].segment);
     assert_ne!(points[1].segment, points[2].segment);
     assert_ne!(points[2].segment, points[3].segment);
 }
 
 #[test]
-fn prunes_old_records_and_bounds_chart_size() {
+fn large_history_preserves_consumption_and_both_sides_of_a_reset() {
+    let store = Store::memory().unwrap();
+    for t in 0..1200 {
+        store
+            .record(&quota("a", t * 60, (1200 - t) as f64 / 12., 72120))
+            .unwrap();
+    }
+    for (t, remaining) in [
+        (1200, 0.),
+        (1201, 0.),
+        (1202, 100.),
+        (1203, 100.),
+        (1204, 99.),
+    ] {
+        let reset = if t < 1202 { 72120 } else { 676920 };
+        store.record(&quota("a", t * 60, remaining, reset)).unwrap();
+    }
+    let points = store.history("a", 0, 1204 * 60).unwrap();
+    let remaining_at = |at| {
+        let i = points.partition_point(|p| p.sample.recorded_at <= at);
+        points[i - 1].sample.remaining_percent
+    };
+    assert_eq!(remaining_at(72119), 0.);
+    assert_eq!(remaining_at(72120), 100.);
+    assert_eq!(remaining_at(72179), 100.);
+    assert_eq!(remaining_at(72240), 99.);
+    assert!(points
+        .iter()
+        .map(|p| p.sample.recorded_at)
+        .eq((0..=1204).map(|t| t * 60)));
+}
+
+#[test]
+fn prunes_old_records() {
     let store = Store::memory().unwrap();
     for t in 1..=100 {
         store
             .record(&quota("a", t, 100.0 - (t as f64), 1000))
             .unwrap();
     }
-    let points = store.history("a", 1, 100, 12).unwrap();
-    assert!(points.len() <= 12);
+    let points = store.history("a", 1, 100).unwrap();
     assert_eq!(points.first().unwrap().sample.recorded_at, 1);
     assert_eq!(points.last().unwrap().sample.recorded_at, 100);
     store.prune(50).unwrap();
     assert_eq!(
         store
-            .history("a", 0, 100, 1200)
+            .history("a", 0, 100)
             .unwrap()
             .first()
             .unwrap()
@@ -212,7 +229,7 @@ fn a_failed_poll_splits_the_next_success_even_before_the_gap_threshold() {
     store
         .record_with_boundary(&quota("a", 220, 79.0, 1000), true)
         .unwrap();
-    let points = store.history("a", 0, 1000, 1200).unwrap();
+    let points = store.history("a", 0, 1000).unwrap();
     assert_ne!(points[0].segment, points[1].segment);
 }
 
@@ -221,11 +238,11 @@ fn editing_poll_interval_does_not_reinterpret_old_history() {
     let store = Store::memory().unwrap();
     store.record(&quota("a", 100, 80.0, 1000)).unwrap();
     store.record(&quota("a", 400, 79.0, 1000)).unwrap();
-    let before = store.history("a", 0, 1000, 1200).unwrap();
+    let before = store.history("a", 0, 1000).unwrap();
     let mut preferences = Preferences::default();
     preferences.settings.poll_interval_secs = 3600;
     store.save_preferences(&preferences).unwrap();
-    let after = store.history("a", 0, 1000, 1200).unwrap();
+    let after = store.history("a", 0, 1000).unwrap();
     assert_ne!(before[0].segment, before[1].segment);
     assert_eq!(before[1].segment, after[1].segment);
 }
@@ -244,7 +261,7 @@ fn equal_readings_keep_real_endpoints_across_refreshes_and_range_limits() {
         latest.sample,
         store.latest_for_source("windows").unwrap().unwrap().sample
     );
-    let points = store.history("a", 0, 800, 1200).unwrap();
+    let points = store.history("a", 0, 800).unwrap();
     assert_eq!(points.len(), 2);
     assert_eq!(points[0].sample, quota("a", 100, 72.25, 1002).sample);
     assert_eq!(points[1].sample, latest.sample);
@@ -252,7 +269,7 @@ fn equal_readings_keep_real_endpoints_across_refreshes_and_range_limits() {
 
     store.record(&quota("a", 760, 72.24, 1000)).unwrap();
     store.prune(400).unwrap();
-    let points = store.history("a", 450, 800, 1200).unwrap();
+    let points = store.history("a", 450, 800).unwrap();
     assert_eq!(
         points
             .iter()
@@ -262,7 +279,7 @@ fn equal_readings_keep_real_endpoints_across_refreshes_and_range_limits() {
     );
     assert!(points[0].clipped);
     assert!(!points[1].clipped);
-    let inside = store.history("a", 450, 550, 1200).unwrap();
+    let inside = store.history("a", 450, 550).unwrap();
     assert_eq!(
         inside
             .iter()
@@ -271,9 +288,9 @@ fn equal_readings_keep_real_endpoints_across_refreshes_and_range_limits() {
         [450, 550]
     );
     assert!(inside.iter().all(|p| p.clipped));
-    assert!(store.history("a", 701, 759, 1200).unwrap().is_empty());
+    assert!(store.history("a", 701, 759).unwrap().is_empty());
     store.prune(701).unwrap();
-    assert_eq!(store.history("a", 0, 800, 1200).unwrap().len(), 1);
+    assert_eq!(store.history("a", 0, 800).unwrap().len(), 1);
 }
 
 #[test]
@@ -291,7 +308,7 @@ fn same_value_keeps_disconnect_gap_account_and_window_boundaries() {
     let mut changed = quota("a", 830, 80.0, 1000);
     changed.sample.window_minutes = 300;
     store.record(&changed).unwrap();
-    let points = store.history("a", 0, 900, 1200).unwrap();
+    let points = store.history("a", 0, 900).unwrap();
     assert_eq!(
         points
             .iter()
@@ -329,7 +346,7 @@ fn legacy_database_compacts_once_and_keeps_the_pending_window() {
     drop(db);
     for _ in 0..2 {
         let store = Store::open(&path).unwrap();
-        let points = store.history("a", 0, 600, 1200).unwrap();
+        let points = store.history("a", 0, 600).unwrap();
         assert_eq!(
             points
                 .iter()

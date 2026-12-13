@@ -28,13 +28,9 @@ pub fn get_history(
     let Some(quota) = &data.quota else {
         return Ok(Vec::new());
     };
+    let end = now();
     data.store
-        .history(
-            &quota.account_key,
-            now() - i64::from(hours) * 3600,
-            now(),
-            1200,
-        )
+        .history(&quota.account_key, end - i64::from(hours) * 3600, end)
         .map_err(|_| "无法读取本地历史，请检查应用数据目录。".into())
 }
 

@@ -130,22 +130,9 @@ impl Store {
         ).optional()
     }
 
-    /// 读取查询范围内的首尾点。与范围相交但端点在范围外时，标记绘图用的裁切点。
+    /// 曲线、悬停与区间统计共用同值区间的完整首尾点。再次抽样会改变余量变化的时刻。
+    /// 范围外的端点裁切到边界，标记为仅供绘图和悬停使用。
     pub fn history(
-        &self,
-        account: &str,
-        since: i64,
-        until: i64,
-        max_points: usize,
-    ) -> rusqlite::Result<Vec<HistoryPoint>> {
-        Ok(downsample(
-            self.history_points(account, since, until)?,
-            max_points,
-        ))
-    }
-
-    /// 曲线与区间统计共用未经降采样的真实读数、账号关联及同秒去重逻辑。
-    fn history_points(
         &self,
         account: &str,
         since: i64,
@@ -247,41 +234,4 @@ fn sample_row(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<QuotaS
         resets_at: row.get(offset + 2)?,
         window_minutes: row.get(offset + 3)?,
     })
-}
-
-fn downsample(points: Vec<HistoryPoint>, max_points: usize) -> Vec<HistoryPoint> {
-    let max_points = max_points.clamp(4, 4096);
-    if points.len() <= max_points {
-        return points;
-    }
-    // 保留每桶首尾与极值，避免简单等距抽样掩盖一次突发消耗。
-    let chunk_size = points.len().div_ceil(max_points / 4);
-    let mut selected = Vec::with_capacity(max_points);
-    for chunk in points.chunks(chunk_size) {
-        let min = chunk
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                a.sample
-                    .remaining_percent
-                    .total_cmp(&b.sample.remaining_percent)
-            })
-            .unwrap()
-            .0;
-        let max = chunk
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| {
-                a.sample
-                    .remaining_percent
-                    .total_cmp(&b.sample.remaining_percent)
-            })
-            .unwrap()
-            .0;
-        let mut indices = vec![0, min, max, chunk.len() - 1];
-        indices.sort_unstable();
-        indices.dedup();
-        selected.extend(indices.into_iter().map(|index| chunk[index].clone()));
-    }
-    selected
 }
