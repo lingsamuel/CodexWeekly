@@ -118,22 +118,25 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -1.2px; line-height: 1.3
 .timeline-offset { margin-left: auto; }
 .timeline-latest { border: 1px solid #dbe8df; background: transparent; border-radius: 5px; padding: 3px 8px; color: #397d60; }
 .timeline-latest:enabled:hover { background: #eef7ed; }
-/* 两端各预留一个把手和半个平移区，1 小时的窗口也能独立抓住三个位置。 */
-.timeline-track { position: relative; margin: 6px 30px 0; height: 26px; }
-.timeline-track::before { content: ''; position: absolute; inset: 7px 0; border-radius: 5px; background: repeating-linear-gradient(to right, #d6e6d9 0 1px, transparent 1px calc(100% / 18)), #eff4eb; }
-.timeline-window { position: absolute; inset-block: 0; margin-inline: -30px; display: flex; }
-.timeline-window button { border: 0; padding: 0; background: transparent; touch-action: none; user-select: none; position: relative; }
-.timeline-window button:focus-visible { border-radius: 5px; outline-offset: 1px; z-index: 1; }
-.timeline-start, .timeline-end { width: 18px; cursor: ew-resize; }
-.timeline-start::before, .timeline-end::before { content: ''; position: absolute; inset: 2px 0 2px 3px; border-radius: 5px 0 0 5px; background: #58a98b; }
-.timeline-end::before { inset-inline: 0 3px; border-radius: 0 5px 5px 0; }
-.timeline-start::after, .timeline-end::after { content: ''; position: absolute; inset: 8px 6px 8px 9px; border-inline: 1px solid #fffefa; }
-.timeline-end::after { inset-inline: 6px 9px; }
+/* 底轨和色带共用时间坐标，滑块下方露出刻度，短时段也能看清真实占用范围。 */
+.timeline-track { position: relative; margin: 6px 30px 0; height: 33px; }
+.timeline-track::before { content: ''; position: absolute; inset: 4px 0 1px; border-radius: 5px; background: repeating-linear-gradient(to right, #c8dcca 0 1px, transparent 1px calc(100% / 18)), #eff4eb; }
+.timeline-window, .timeline-controls, .timeline-track::after { position: absolute; left: var(--position); transform: translateX(calc(-1 * var(--position))); width: var(--span); }
+.timeline-window { inset-block: 4px 1px; background: #4aa88442; }
+/* 1 小时在整条轨道上不足一像素，保留可见的底部指示线和三个独立的抓取位置。 */
+.timeline-track::after { content: ''; bottom: 1px; height: 3px; min-width: 1px; background: #54a987; }
+.timeline-controls { top: 0; height: 26px; min-width: 54px; display: flex; }
+.timeline-controls button { border: 0; padding: 0; background: transparent; touch-action: none; user-select: none; position: relative; }
+.timeline-controls button:focus-visible { border-radius: 5px; outline-offset: 1px; z-index: 1; }
+.timeline-start, .timeline-end { width: 16px; cursor: ew-resize; }
+.timeline-start::before, .timeline-end::before { content: ''; position: absolute; inset: 2px 0; border-radius: 5px 0 0 5px; background: #4caa89e6; }
+.timeline-end::before { border-radius: 0 5px 5px 0; }
+.timeline-start::after, .timeline-end::after { content: ''; position: absolute; inset: 8px 6px; border-inline: 1px solid #fffefa; }
 .timeline-start:hover::before, .timeline-end:hover::before { background: #348466; }
 .timeline-move { flex: 1; cursor: grab; }
 .timeline-move:active { cursor: grabbing; }
-.timeline-move::before { content: ''; position: absolute; inset: 4px 0; border-block: 1px solid #7aba9d; background: #c6e9d8; }
-.timeline-move:hover::before, .timeline-move:active::before { background: #a9dbc5; }
+.timeline-move::before { content: ''; position: absolute; inset: 4px 0; border-block: 1px solid #6aaf91; background: #5ec19438; }
+.timeline-move:hover::before, .timeline-move:active::before { background: #4fb88b5c; }
 .timeline-move::after { content: ''; position: absolute; inset: 12px auto auto 50%; transform: translateX(-50%); width: 3px; height: 3px; border-radius: 50%; background: #468568; box-shadow: -5px 0 #468568, 5px 0 #468568; }
 .timeline-ticks { display: flex; justify-content: space-between; margin: 0 30px; color: #819788; font-size: 9px; }
 .timeline-ticks span { width: 0; display: flex; justify-content: center; white-space: nowrap; }

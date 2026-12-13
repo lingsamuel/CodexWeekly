@@ -498,6 +498,22 @@ async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHi
   const day = 86400;
   const ago = days => now - days * day;
 
+  async function checkTrack(daysStart, daysEnd) {
+    const track = await panel.locator('.timeline-track').boundingBox();
+    const band = await panel.locator('.timeline-window').boundingBox();
+    const grips = await Promise.all([left, middle, right].map(handle => handle.boundingBox()));
+    const x = days => track.x + track.width * (1 - days / 90);
+    assert.ok(Math.abs(band.x - x(daysStart)) < 0.1, '色带起点必须对准时间刻度');
+    assert.ok(Math.abs(band.x + band.width - x(daysEnd)) < 0.1, '色带终点必须对准时间刻度');
+    assert.ok(grips[0].x >= track.x - 0.1 && grips[2].x + grips[2].width <= track.x + track.width + 0.1,
+      '两侧手柄不能伸出底轨');
+    for (const grip of grips) {
+      assert.ok(grip.width >= 14 && grip.y + grip.height < track.y + track.height, '窄时段也能抓取，底轨刻度保留可见高度');
+    }
+    if (daysStart === 90) assert.ok(Math.abs(grips[0].x - track.x) < 0.1, '最早端左手柄贴齐底轨');
+    if (daysEnd === 0) assert.ok(Math.abs(grips[2].x + grips[2].width - x(0)) < 0.1, '最新端右手柄贴齐底轨');
+  }
+
   async function loadWindow(start, end, empty = false) {
     await waitHistory(3);
     const history = await calls('get_history');
@@ -527,12 +543,19 @@ async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHi
     assert.equal((await calls('get_history')).length, historyCount, '拖动预览和取消不读取历史');
   }
 
+  await left.press('Home');
+  await loadWindow(ago(90), now);
+  await checkTrack(90, 0);
+  await left.press('Shift+ArrowRight');
+  await loadWindow(ago(89), now);
+  await checkTrack(89, 0);
   await panel.getByRole('button', { name: '3 天' }).click();
   await loadWindow(ago(3), now);
   await dragTimeline(middle, -5);
   await checkPreview(ago(8), ago(5));
   await page.mouse.up();
   await loadWindow(ago(8), ago(5));
+  await checkTrack(8, 5);
   assert.equal((await calls('get_usage')).length, usageCount, '平移时间窗口不扫描会话日志');
 
   // 从绘图区左侧留白拖到右侧留白，避免像素取整影响两端的毫秒值。
@@ -572,8 +595,15 @@ async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHi
   await page.setViewportSize({ width: 360, height: 660 });
   await left.press('End');
   await loadWindow(latest - 3600, latest);
+  await checkTrack(1 / 24, 0);
+  const atRight = await right.boundingBox();
+  await middle.press('Shift+ArrowLeft');
+  await loadWindow(latest - day - 3600, latest - day);
+  await checkTrack(1 + 1 / 24, 1);
+  assert.ok((await right.boundingBox()).x < atRight.x, '短窗口离开最新端，手柄也应立即移动');
   await middle.press('Home');
   await loadWindow(latest - 90 * day, latest - 90 * day + 3600, true);
+  await checkTrack(90, 90 - 1 / 24);
   assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), '窄屏空白时段的时间轴不横向溢出');
   await dragTimeline(middle, 5);
   await page.mouse.up();

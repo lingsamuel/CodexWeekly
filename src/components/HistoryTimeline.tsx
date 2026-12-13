@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { KeyboardEvent, PointerEvent } from 'react';
+import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react';
 import { dateTime } from '../lib/format';
 import { adjustHistoryWindow, historyHours } from '../lib/history';
 import type { historyWindow, WindowPart } from '../lib/history';
@@ -53,6 +53,9 @@ export function HistoryTimeline({ range, now, onChange }: {
   const width = (end - start) / 3600;
   const offset = Math.round((latest - end) / 3600);
   const interval = `${dateTime(start, true)} 至 ${dateTime(end, true)}`;
+  // 色带和抓取区各自按可移动距离定位，短时段靠近两端时手柄也能同步移动。
+  const travel = historyHours - width;
+  const position = travel === 0 ? 0 : (start - first) / 3600 / travel;
 
   function commit(next: Range) {
     const original = drag?.original ?? range;
@@ -119,8 +122,9 @@ export function HistoryTimeline({ range, now, onChange }: {
       <span className="timeline-offset">{end === latest ? '跟随最新' : `截至${offset ? ` ${duration(offset)}前` : '不到 1 小时前'}`}</span>
       <button className="timeline-latest" disabled={end === latest || !!drag} onClick={() => onChange(width, null)}>回到最新</button>
     </div>
-    <div className="timeline-track" ref={track}>
-      <div className="timeline-window" style={{ left: `${(start - first) / 3600 / historyHours * 100}%`, right: `${(latest - end) / 3600 / historyHours * 100}%` }}>
+    <div className="timeline-track" ref={track} style={{ '--position': `${position * 100}%`, '--span': `${width / historyHours * 100}%` } as CSSProperties}>
+      <div className="timeline-window" aria-hidden="true" />
+      <div className="timeline-controls">
         {slider('start')}{slider('move')}{slider('end')}
       </div>
     </div>
