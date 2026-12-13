@@ -85,3 +85,9 @@ test('缺少周窗口时间时从余量和额外重置倒计时换算每小时�
   assert.deepEqual(quotaPace(sample, now + 12 * 3600_000, extraReset), { extraHourlyBudget: 4 });
   assert.equal(quotaPace(sample, extraReset * 1000, extraReset), undefined);
 });
+
+test('同一秒内的两个选区边界能按本地毫秒区分', () => {
+  const point = new Date(2026, 11, 14, 12, 0, 9, 123).getTime() / 1000;
+  assert.match(dateTime(point, true, 'millisecond'), /12:00:09\.123$/);
+  assert.match(dateTime(point + .4, true, 'millisecond'), /12:00:09\.523$/);
+});

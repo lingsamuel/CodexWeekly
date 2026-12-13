@@ -38,6 +38,30 @@ export interface SessionDetail {
   projectGroupKey: string | null;
   workingDirectory: string | null;
 }
+export interface UsageSession {
+  detail: SessionDetail;
+  incomplete?: boolean;
+  createdMs: number | null;
+  firstMs: number;
+  lastMs: number;
+  messages: number;
+  total: number;
+  input: number;
+  cached: number;
+  output: number;
+  reasoning: number;
+  agentTokens: number;
+}
+export interface UsageResult {
+  source: string;
+  sessions: UsageSession[];
+  unknown: UsageSession[];
+  unassignedTokens: number;
+  unknownUnassignedTokens?: number;
+  incomplete: boolean;
+  quotaUsed: number | null;
+  quotaPartial: boolean;
+}
 export interface SessionCounts {
   working: number;
   unreadCompleted: number | null;

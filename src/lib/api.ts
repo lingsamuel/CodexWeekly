@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { AppSnapshot, HistoryPoint, OverlayHitRegion, OverlaySide, OverlayTarget, Provider, SessionDetail, Settings } from './types';
+import type { AppSnapshot, HistoryPoint, OverlayHitRegion, OverlaySide, OverlayTarget, Provider, SessionDetail, Settings, UsageResult } from './types';
 
 const params = new URLSearchParams(window.location.search);
 export const demoMode = params.get('demo') === '1';
@@ -62,11 +62,12 @@ export async function subscribeState(callback: (snapshot: AppSnapshot) => void):
   if (!desktopMode) return () => {};
   return listen<AppSnapshot>('state-changed', event => callback(event.payload));
 }
+let demoHistory: HistoryPoint[] = [];
 export async function getHistory(hours: number, revision: number): Promise<HistoryPoint[]> {
   if (!demoMode) return command('get_history', { hours, revision });
   // 演示数据仅在明确 ?demo=1 时生成，生产模式始终读取 SQLite。
   const count = 96;
-  return Array.from({ length: count }, (_, index) => {
+  demoHistory = Array.from({ length: count }, (_, index) => {
     const progress = index / (count - 1);
     return {
       recordedAt: now - hours * 3600 * (1 - progress),
@@ -74,6 +75,31 @@ export async function getHistory(hours: number, revision: number): Promise<Histo
       resetsAt: demoSnapshot.quota!.resetsAt, windowMinutes: 10080, segment: 'demo-window',
     };
   });
+  return demoHistory;
+}
+
+/** 只在提交选区或主动重试时读取，时间为左闭右开的 Unix 毫秒。 */
+export async function getUsage(startMs: number, endMs: number, revision: number): Promise<UsageResult> {
+  if (!demoMode) return command('get_usage', { startMs, endMs, revision });
+  // 在演示曲线上放置独立的会话活动，移动边界时同一条活动只落在一个区间里。
+  const details = [...workingDetails, ...unreadCompletedDetails];
+  const sessions = details.map((detail, i) => {
+    const point = demoHistory[Math.floor((i + .5) * demoHistory.length / details.length)];
+    const time = Math.round(point.recordedAt * 1000);
+    const input = 3274 * (i + 1), output = 810 + i * 244;
+    return {
+      detail, createdMs: i % 2 ? time : time - 31 * 86400_000, firstMs: time, lastMs: time, messages: i,
+      total: input + output, input, cached: 1900 * (i + 1), output, reasoning: 360, agentTokens: i * 702,
+    };
+  }).filter(item => item.firstMs >= startMs && item.firstMs < endMs);
+  const first = demoHistory.filter(point => point.recordedAt * 1000 <= startMs).at(-1);
+  const last = demoHistory.filter(point => point.recordedAt * 1000 < endMs).at(-1);
+  const quotaUsed = first && last && first !== last ? first.remainingPercent - last.remainingPercent : null;
+  const { source, distro } = demoSnapshot.settings;
+  return {
+    source: source === 'windows' ? 'Windows 本机' : `WSL · ${distro || 'Ubuntu'}`,
+    sessions, unknown: [], unassignedTokens: 0, incomplete: false, quotaUsed, quotaPartial: quotaUsed === null,
+  };
 }
 export async function updateSettings(settings: Settings): Promise<AppSnapshot> {
   if (!demoMode) return command('update_settings', { settings });

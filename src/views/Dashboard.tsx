@@ -12,6 +12,7 @@ import { QuotaRing } from '../components/QuotaRing';
 import { HistoryChart } from '../components/HistoryChart';
 
 interface HistoryResult {
+  sourceRevision: number;
   revision: number;
   hours: number;
   points: HistoryPoint[];
@@ -54,11 +55,12 @@ export function Dashboard() {
     : null;
   const statusLabel = snapshot.status === 'online' ? '连接正常' : snapshot.status === 'connecting' ? '正在连接' : '连接已断开';
   const revision = snapshot.historyRevision;
+  const sourceRevision = snapshot.sourceRevision;
   const recordedAt = snapshot.quota?.recordedAt;
   const remainingPercent = snapshot.quota?.remainingPercent;
   const resetsAt = snapshot.quota?.resetsAt;
   // 响应携带发出请求时的历史序号，渲染阶段就撤下其他来源或账号的曲线。
-  const currentHistory = historyResult?.revision === revision && historyResult.hours === hours ? historyResult : null;
+  const currentHistory = historyResult?.sourceRevision === sourceRevision && historyResult.revision === revision && historyResult.hours === hours ? historyResult : null;
   const history = currentHistory?.points ?? emptyHistory;
   const historyLoading = available && (recordedAt === undefined
     ? snapshot.status === 'connecting'
@@ -76,12 +78,13 @@ export function Dashboard() {
     let active = true;
     setHistoryPending(true);
     void getHistory(hours, revision).then(points => {
-      if (active) setHistoryResult({ revision, hours, points });
+      if (active) setHistoryResult({ sourceRevision, revision, hours, points });
     }).catch(error => {
-      if (active) setHistoryResult({ revision, hours, points: emptyHistory, error: errorMessage(error) });
+      // 仅保留同一来源、账号和范围上次成功读取的点，避免短暂失败卸载已选中的曲线。
+      if (active) setHistoryResult({ sourceRevision, revision, hours, points: history, error: errorMessage(error) });
     }).finally(() => { if (active) setHistoryPending(false); });
     return () => { active = false; };
-  }, [hours, revision, recordedAt, remainingPercent, resetsAt, available]);
+  }, [hours, revision, sourceRevision, recordedAt, remainingPercent, resetsAt, available]);
   useEffect(() => {
     if (!available) return;
     let active = true;
@@ -156,8 +159,11 @@ export function Dashboard() {
 
     <section className="panel trend-panel" aria-label="额度变化趋势">
       <div className="panel-heading"><div className="section-title"><h2>额度趋势</h2><span className="legend"><span />剩余额度</span>{historyLoading && history.length > 0 && <span className="loading-label" role="status">更新中</span>}</div><div className="range-control" role="group" aria-label="历史时间范围">{[{ hours: 24, label: '24 小时' }, { hours: 168, label: '7 天' }, { hours: 720, label: '30 天' }].map(range => <button key={range.hours} aria-pressed={hours === range.hours} onClick={() => setHours(range.hours)}>{range.label}</button>)}</div></div>
-      {historyError ? <div className="chart-empty" role="alert"><Icon name="info" size={24} /><strong>历史记录暂时不可用</strong><p>{historyError}</p></div> : <HistoryChart key={revision} points={history} hours={hours} loading={historyLoading} />}
-      <div className="chart-footer"><span><span className="tiny-dot" />{demoMode ? '演示数据 · 平滑趋势曲线' : '真实采样 · 平滑趋势曲线'}</span><span>时间均为本地时间</span></div>
+      {historyError && history.length === 0
+        ? <div className="chart-empty" role="alert"><Icon name="info" size={24} /><strong>历史记录暂时不可用</strong><p>{historyError}</p></div>
+        : <HistoryChart key={`${sourceRevision}:${revision}:${hours}`} points={history} hours={hours} revision={revision} loading={historyLoading} />}
+      {historyError && history.length > 0 && <div className="alert" role="alert"><Icon name="info" /><p>额度趋势更新失败，保留上次读数。{historyError}</p></div>}
+      <div className="chart-footer"><span><span className="tiny-dot" />{demoMode ? '演示数据 · 平滑趋势曲线' : '真实采样 · 平滑趋势曲线'}</span><span>{history.length > 0 && '拖选查看用量 · '}本地时间</span></div>
     </section>
 
     {subscriptions.length > 0 && <section className="panel subscriptions-panel" aria-labelledby="subscriptions-title">

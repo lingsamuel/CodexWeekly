@@ -68,6 +68,15 @@ for line in sys.stdin.buffer:
                 _, errors = bridge.communicate(timeout=5)
             self.assertEqual(bridge.returncode, 0, errors.decode())
 
+    def test_usage_home_returns_resolved_codex_directory_without_starting_codex(self):
+        with tempfile.TemporaryDirectory(dir=MODULE.parent.parent) as root:
+            home = pathlib.Path(root)
+            (home / 'existing').mkdir()
+            with self.start_bridge("raise SystemExit(9)", arguments=['--usage-home'], home=home) as bridge:
+                output, errors = bridge.communicate(timeout=5)
+                self.assertEqual(bridge.returncode, 0, errors.decode())
+                self.assertEqual(json.loads(output), str((home / 'existing').resolve()))
+
     def test_weekly_activation_isolates_configuration_and_cleans_up_its_home(self):
         server = """
 import json, os, pathlib, sys

@@ -120,10 +120,13 @@ def relay_quota_stdio(command):
         process.stdin.close()
 
 
+def codex_home():
+    return pathlib.Path(os.environ.get('CODEX_HOME') or pathlib.Path.home() / '.codex').resolve()
+
+
 def relay_weekly_activation(command, arguments):
     """独立 Codex 目录仅引用已有的文件型登录，临时文件随进程退出清理。"""
-    home = pathlib.Path(os.environ.get('CODEX_HOME') or pathlib.Path.home() / '.codex')
-    credentials = home.resolve() / 'auth.json'
+    credentials = codex_home() / 'auth.json'
     if not credentials.is_file():
         raise BridgeError("所选 WSL 实例缺少可供隔离会话使用的文件型 Codex 登录。")
     app_data = pathlib.Path.home() / '.local' / 'share' / 'codex-weekly-overlay'
@@ -141,6 +144,9 @@ def main():
     try:
         if '--restore-shell-environment' in sys.argv:
             load_shell_environment()
+        if '--usage-home' in sys.argv:
+            print(json.dumps(str(codex_home())), flush=True)
+            return 0
         if '--antigravity-usage' in sys.argv:
             return relay_quota_stdio([locate_cli("agy", (".local/bin",)), "usage", "--json"])
         if '--grok-usage' in sys.argv:

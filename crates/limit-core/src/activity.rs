@@ -88,22 +88,35 @@ impl SessionThread {
         (Reverse(self.updated_at), &self.id)
     }
 
-    fn detail(&self, completion_id: Option<String>) -> SessionDetail {
-        let directory = self.cwd.as_deref().and_then(display_directory);
-        let project_group_key = self
-            .project_id
-            .as_deref()
-            .map(|id| ("project", id))
-            .or_else(|| directory.map(|(path, _)| ("directory", path)))
-            .map(|(kind, value)| format!("{kind}:{:x}", Sha256::digest(value.as_bytes())));
-        SessionDetail {
-            id: self.id.clone(),
-            completion_id,
-            title: self.title.clone(),
+    /// 让会话气泡和用量明细共用相同的标题、项目与目录分组。
+    pub fn detail(&self, completion_id: Option<String>) -> SessionDetail {
+        let mut detail = SessionDetail::from_directory(self.id.clone(), self.cwd.as_deref());
+        detail.completion_id = completion_id;
+        detail.title = self.title.clone();
+        detail.project_id = self.project_id.clone();
+        if let Some(project_id) = &self.project_id {
+            detail.project_group_key = Some(format!(
+                "project:{:x}",
+                Sha256::digest(project_id.as_bytes())
+            ));
+        }
+        detail
+    }
+}
+
+impl SessionDetail {
+    /// 日志只保留目录末级名称和分组散列，避免将完整工作路径写入索引。
+    pub(crate) fn from_directory(id: String, cwd: Option<&str>) -> Self {
+        let directory = cwd.and_then(display_directory);
+        Self {
+            id,
+            completion_id: None,
+            title: None,
             project: None,
-            project_group_key,
+            project_group_key: directory
+                .map(|(path, _)| format!("directory:{:x}", Sha256::digest(path.as_bytes()))),
             working_directory: directory.map(|(_, name)| name.to_owned()),
-            project_id: self.project_id.clone(),
+            project_id: None,
         }
     }
 }

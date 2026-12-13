@@ -3,11 +3,13 @@ import type { QuotaSample } from './types';
 export function percent(value: number | undefined): string {
   return value === undefined || !Number.isFinite(value) ? '—' : new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format(value);
 }
-export function dateTime(seconds: number | null | undefined, includeDate = false): string {
+export function dateTime(seconds: number | null | undefined, includeDate = false, precision: 'minute' | 'second' | 'millisecond' = 'minute'): string {
   if (seconds == null || !Number.isFinite(seconds)) return '等待首次同步';
   return new Intl.DateTimeFormat('zh-CN', {
     ...(includeDate ? { month: '2-digit', day: '2-digit' } as const : {}),
     hour: '2-digit', minute: '2-digit', hour12: false,
+    second: precision === 'minute' ? undefined : '2-digit',
+    fractionalSecondDigits: precision === 'millisecond' ? 3 : undefined,
   }).format(new Date(seconds * 1000));
 }
 

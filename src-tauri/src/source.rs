@@ -69,6 +69,33 @@ impl CodexSource {
         }
     }
 
+    /// 先让现有桥接恢复所选发行版的环境，再用该发行版的文件共享读取日志。
+    /// 目录始终来自后端解析的实例，前端只能提交选区时间。
+    pub(crate) async fn usage_home(&self) -> Result<PathBuf, String> {
+        let Self::Wsl { distro, .. } = self else {
+            return windows_codex_home();
+        };
+        let output = tokio::time::timeout(
+            Duration::from_secs(12),
+            wsl_bridge(distro)
+                .arg("--usage-home")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output(),
+        )
+        .await
+        .map_err(|_| "读取 WSL 会话目录超时。")?
+        .map_err(|_| self.launch_error())?;
+        let home = serde_json::from_slice::<String>(&output.stdout)
+            .ok()
+            .filter(|s| output.status.success() && s.starts_with('/'))
+            .ok_or("无法定位所选 WSL 实例的 Codex 目录。")?;
+        Ok(PathBuf::from(format!(
+            r"\\wsl.localhost\{distro}{}",
+            home.replace('/', "\\")
+        )))
+    }
+
     pub async fn app_server(&self, mode: AppServerMode) -> Result<Command, String> {
         let mut command = match self {
             Self::Windows => {
@@ -171,6 +198,15 @@ fn hidden_command(program: impl AsRef<Path>) -> Command {
     let mut command = Command::new(program.as_ref());
     command.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
     command
+}
+
+/// Windows 周窗口启动与用量统计必须使用同一份 Codex 目录设置。
+pub(crate) fn windows_codex_home() -> Result<PathBuf, String> {
+    env::var_os("CODEX_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join(".codex")))
+        .ok_or("无法定位 Windows Codex 目录。".into())
 }
 
 async fn windows_codex() -> Result<PathBuf, String> {

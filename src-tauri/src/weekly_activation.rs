@@ -4,12 +4,7 @@ use limit_core::{
     quota::ParsedQuota,
     weekly_activation_rpc::{activate_weekly_window, ActivationOutcome},
 };
-use std::{
-    env,
-    os::windows::fs::symlink_file,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{os::windows::fs::symlink_file, path::Path, time::Duration};
 use tempfile::TempDir;
 use tokio::{io::BufReader, process::Command};
 
@@ -41,11 +36,7 @@ pub async fn attempt(
 }
 
 fn isolate_windows(command: &mut Command, app_data: &Path) -> Result<TempDir, String> {
-    let home = env::var_os("CODEX_HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("USERPROFILE").map(|profile| PathBuf::from(profile).join(".codex")))
-        .ok_or("无法定位 Windows Codex 登录目录。")?;
+    let home = crate::source::windows_codex_home()?;
     let credentials = home
         .join("auth.json")
         .canonicalize()

@@ -11,6 +11,7 @@ mod source;
 mod state;
 mod subscriptions;
 mod tray;
+mod usage;
 mod weekly_activation;
 mod windows;
 
@@ -23,6 +24,8 @@ use source::CodexSource;
 use state::{AppData, AppState};
 use std::{sync::Mutex, time::Duration};
 use tauri::{Manager, RunEvent};
+
+const DATABASE_NAME: &str = "weekly.sqlite3";
 
 pub fn run() {
     let started_at = state::now();
@@ -104,6 +107,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
             commands::get_history,
+            usage::get_usage,
             commands::update_settings,
             commands::refresh,
             commands::set_locked,
@@ -119,7 +123,7 @@ pub fn run() {
         .setup(move |app| {
             let directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&directory)?;
-            let store = Store::open(&directory.join("weekly.sqlite3"))?;
+            let store = Store::open(&directory.join(DATABASE_NAME))?;
             let preferences = store.preferences()?;
             preferences.settings.validate()?;
             let first_run = store.latest()?.is_none();

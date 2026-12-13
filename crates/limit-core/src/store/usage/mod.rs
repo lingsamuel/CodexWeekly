@@ -1,0 +1,286 @@
+mod events;
+mod index;
+
+use super::Store;
+use crate::activity::SessionDetail;
+use events::LogState;
+use rusqlite::params;
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::{BufRead, BufReader},
+    ops::Range,
+    path::Path,
+};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum UsageError {
+    #[error("找不到可读取的 Codex 会话目录，请检查所选来源。")]
+    Unavailable,
+    #[error("无法访问所选实例的会话记录。")]
+    Io(#[from] std::io::Error),
+    #[error("无法更新本地用量索引，请检查应用数据目录。")]
+    Database(#[from] rusqlite::Error),
+    #[error("无法读取本地用量索引。")]
+    Invalid(#[from] serde_json::Error),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReport {
+    pub source: String,
+    pub sessions: Vec<UsageSession>,
+    pub unknown: Vec<UsageSession>,
+    pub unassigned_tokens: i64,
+    pub unknown_unassigned_tokens: i64,
+    pub incomplete: bool,
+    pub quota_used: Option<f64>,
+    pub quota_partial: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSession {
+    pub detail: SessionDetail,
+    pub created_ms: Option<i64>,
+    pub first_ms: i64,
+    pub last_ms: i64,
+    pub messages: i64,
+    pub total: i64,
+    pub input: i64,
+    pub cached: i64,
+    pub output: i64,
+    pub reasoning: i64,
+    pub agent_tokens: i64,
+    pub incomplete: bool,
+}
+
+impl Store {
+    /// 在独立的后台连接上串行调用。时间均为 Unix 毫秒，包含起点、排除终点。
+    pub fn usage(
+        &self,
+        home: &Path,
+        source: &str,
+        account: &str,
+        range: Range<i64>,
+        cutoff: i64,
+    ) -> Result<UsageReport, UsageError> {
+        let (mut logs, incomplete) = self.index_logs(home, source, cutoff)?;
+        let (quota_used, quota_partial) = self.quota_change(account, &range)?;
+        let mut report = UsageReport {
+            source: source.to_owned(),
+            sessions: Vec::new(),
+            unknown: Vec::new(),
+            unassigned_tokens: 0,
+            unknown_unassigned_tokens: 0,
+            incomplete,
+            quota_used,
+            quota_partial,
+        };
+        let mut statement = self.account_query("SELECT key FROM account_history")?;
+        let keys = statement
+            .query_map([account], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        // 同一会话的旧副本可能缺少账号字段，优先采用具备明确归属的日志。
+        let known: HashSet<_> = logs
+            .values()
+            .filter(|log| log.account.is_some())
+            .map(|log| log.thread.clone())
+            .collect();
+        logs.retain(|_, log| {
+            log.included
+                && match &log.account {
+                    Some(key) => keys.contains(key),
+                    None => !known.contains(&log.thread),
+                }
+        });
+        let threads = logs
+            .values()
+            .map(|log| (log.thread.as_str(), log))
+            .collect::<HashMap<_, _>>();
+        let mut groups = HashMap::new();
+        for (id, mut entry) in self.usage_totals(range, &logs, &mut report.incomplete)? {
+            let origin = &logs[&id];
+            let Some(root) = root_thread(origin, &threads) else {
+                if origin.account.is_some() {
+                    report.unassigned_tokens += entry.total;
+                } else {
+                    report.unknown_unassigned_tokens += entry.total;
+                }
+                report.incomplete = true;
+                continue;
+            };
+            // 账号未知的子代理不能凭父链推定账号。
+            let unknown = origin.account.is_none() || root.account.is_none();
+            if origin.parent.is_some() {
+                entry.agent_tokens = entry.total;
+                entry.detail = root.detail();
+                entry.created_ms = root.created;
+            }
+            let key = (unknown, &root.thread);
+            match groups.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(entry);
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    slot.get_mut().merge(entry)
+                }
+            }
+        }
+        let titles = read_titles(home, groups.keys().map(|(_, id)| id.as_str()).collect());
+        for ((unknown, id), mut session) in groups {
+            session.detail.title = titles.get(id).cloned();
+            if unknown {
+                report.unknown.push(session);
+            } else {
+                report.sessions.push(session);
+            }
+        }
+        Ok(report)
+    }
+
+    fn usage_totals(
+        &self,
+        range: Range<i64>,
+        logs: &HashMap<i64, LogState>,
+        incomplete: &mut bool,
+    ) -> rusqlite::Result<HashMap<i64, UsageSession>> {
+        // 文件白名单已限定来源和账号。只有存在副本时才跨文件核对最早时间，
+        // 避免重放事件落在选区外时，另一份副本又被计入相邻选区。
+        let ids = serde_json::to_string(&logs.keys().collect::<Vec<_>>())
+            .expect("文件序号可编码为数字数组");
+        let mut stmt = self.connection.prepare(
+            "WITH files AS MATERIALIZED (
+                SELECT id,json_extract(state,'$.thread') AS thread,
+                       count(*) OVER (PARTITION BY json_extract(state,'$.thread')) AS copies
+                FROM usage_logs WHERE id IN (SELECT value FROM json_each(?1))
+             ), selected AS (
+                SELECT e.*,max(e.event_key LIKE 'm:%') OVER (PARTITION BY f.thread,e.at_ms) AS has_item
+                FROM usage_events e JOIN files f ON f.id=e.log_id
+                WHERE e.at_ms>=?2 AND e.at_ms<?3 AND (f.copies=1 OR NOT EXISTS (
+                    SELECT 1 FROM files other JOIN usage_events earlier ON earlier.log_id=other.id
+                    WHERE other.thread=f.thread AND earlier.event_key=e.event_key
+                      AND (earlier.at_ms,earlier.log_id)<(e.at_ms,e.log_id)
+                ))
+             )
+             SELECT log_id, min(at_ms) FILTER (WHERE NOT missing),max(at_ms) FILTER (WHERE NOT missing),
+                    sum(message),sum(total),sum(input),sum(cached),sum(output),sum(reasoning),max(missing)
+             FROM selected WHERE NOT (has_item AND event_key LIKE 'legacy:%')
+             GROUP BY log_id")?;
+        let mut rows = stmt.query(params![ids, range.start, range.end])?;
+        let mut totals = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            let Some(log) = logs.get(&id) else {
+                continue;
+            };
+            let missing: bool = row.get(9)?;
+            *incomplete |= missing;
+            if let Some(first_ms) = row.get::<_, Option<i64>>(1)? {
+                totals.insert(
+                    id,
+                    UsageSession {
+                        detail: log.detail(),
+                        created_ms: log.created,
+                        first_ms,
+                        last_ms: row.get(2)?,
+                        messages: row.get(3)?,
+                        total: row.get(4)?,
+                        input: row.get(5)?,
+                        cached: row.get(6)?,
+                        output: row.get(7)?,
+                        reasoning: row.get(8)?,
+                        agent_tokens: 0,
+                        incomplete: missing,
+                    },
+                );
+            }
+        }
+        Ok(totals)
+    }
+
+    /// 用真实采样端点判断区间覆盖。重置或断线处重新取基准，不把相邻两段相减。
+    fn quota_change(
+        &self,
+        account: &str,
+        range: &Range<i64>,
+    ) -> rusqlite::Result<(Option<f64>, bool)> {
+        let points = self.history_points(account, 0, i64::MAX)?;
+        let mut used = None;
+        let mut partial = points
+            .first()
+            .is_none_or(|p| p.sample.recorded_at * 1000 > range.start)
+            || points
+                .last()
+                .is_none_or(|p| p.sample.recorded_at * 1000 < range.end - 1);
+        for [before, after] in points.array_windows::<2>() {
+            let at = after.sample.recorded_at * 1000;
+            if at < range.start || before.sample.recorded_at * 1000 >= range.end {
+                continue;
+            }
+            if before.segment != after.segment {
+                if before.sample.recorded_at * 1000 < range.end - 1 {
+                    partial = true;
+                }
+                continue;
+            }
+            let sum = used.get_or_insert(0.);
+            if at < range.end {
+                *sum += (before.sample.remaining_percent - after.sample.remaining_percent).max(0.);
+            }
+        }
+        Ok((used, partial || used.is_none()))
+    }
+}
+
+impl UsageSession {
+    fn merge(&mut self, other: Self) {
+        self.first_ms = self.first_ms.min(other.first_ms);
+        self.last_ms = self.last_ms.max(other.last_ms);
+        self.messages += other.messages;
+        self.total += other.total;
+        self.input += other.input;
+        self.cached += other.cached;
+        self.output += other.output;
+        self.reasoning += other.reasoning;
+        self.agent_tokens += other.agent_tokens;
+        self.incomplete |= other.incomplete;
+    }
+}
+
+fn root_thread<'a>(
+    mut log: &'a LogState,
+    threads: &HashMap<&str, &'a LogState>,
+) -> Option<&'a LogState> {
+    let mut visited = HashSet::new();
+    while let Some(parent) = &log.parent {
+        if !visited.insert(parent) {
+            return None;
+        }
+        log = threads.get(parent.as_str())?;
+    }
+    Some(log)
+}
+
+// 本地会话名称索引会追加重命名记录；名称只用于本次展示，不持久化到额度库。
+fn read_titles(home: &Path, threads: HashSet<&str>) -> HashMap<String, String> {
+    let mut titles = HashMap::new();
+    if threads.is_empty() {
+        return titles;
+    }
+    if let Ok(file) = File::open(home.join("session_index.jsonl")) {
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            if let Ok(item) = serde_json::from_str::<serde_json::Value>(&line) {
+                if let (Some(id), Some(title)) = (item["id"].as_str(), item["thread_name"].as_str())
+                {
+                    if threads.contains(id) {
+                        titles.insert(id.to_owned(), title.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    titles
+}

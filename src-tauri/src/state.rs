@@ -163,3 +163,8 @@ pub fn now() -> i64 {
         .unwrap_or_default()
         .as_secs() as i64
 }
+
+/// 额度采样与会话事件共用一个以秒计的历史保留边界。
+pub(crate) fn history_cutoff() -> i64 {
+    now() - 90 * 86400
+}

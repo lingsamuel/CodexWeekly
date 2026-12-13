@@ -43,6 +43,7 @@ async function verifySessionDetails(browser) {
     };
     const calls = [];
     const historyRequests = [];
+    const usageRequests = [];
     const emit = (event, payload) => {
       for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
     };
@@ -64,9 +65,10 @@ async function verifySessionDetails(browser) {
         calls.push({ command, args });
         if (command === 'get_snapshot') return snapshot;
         if (command === 'list_distros') return [];
-        if (command === 'get_history') return new Promise(resolve => { historyRequests.push({ revision: args.revision, resolve }); });
+        if (command === 'get_history') return new Promise((resolve, reject) => { historyRequests.push({ revision: args.revision, resolve, reject }); });
+        if (command === 'get_usage') return new Promise((resolve, reject) => { usageRequests.push({ args, resolve, reject }); });
         if (command === 'update_settings') {
-          snapshot = { ...snapshot, settings: args.settings, sourceRevision: 2, historyRevision: 2, quota: null, sessions: null, status: 'connecting' };
+          snapshot = { ...snapshot, settings: args.settings, sourceRevision: 2, historyRevision: snapshot.historyRevision + 1, quota: null, sessions: null, status: 'connecting' };
           emit('state-changed', snapshot);
           return snapshot;
         }
@@ -77,11 +79,14 @@ async function verifySessionDetails(browser) {
       },
     };
     window.__sessionFixture = {
-      calls, emit,
+      calls, emit, usageRequests,
       hasPendingHistory: revision => historyRequests.some(request => request.revision === revision),
       completeHistory(revision, points) {
         for (let i = historyRequests.length - 1; i >= 0; i--) {
-          if (historyRequests[i].revision === revision) historyRequests.splice(i, 1)[0].resolve(points);
+          if (historyRequests[i].revision !== revision) continue;
+          const request = historyRequests.splice(i, 1)[0];
+          if (typeof points === 'string') request.reject(points);
+          else request.resolve(points);
         }
       },
       publish({ working, completed, sessions, ...state }) {
@@ -427,25 +432,28 @@ async function verifySessionDetails(browser) {
   const quota = { recordedAt: Math.floor(clockStart.getTime() / 1000), remainingPercent: 73, resetsAt: null, windowMinutes: 10080 };
   const points = [{ ...quota, recordedAt: quota.recordedAt - 60, segment: 'test' }, { ...quota, segment: 'test' }];
   const waitHistory = revision => page.waitForFunction(revision => window.__sessionFixture.hasPendingHistory(revision), revision, { polling: 50 });
-  const completeHistory = revision => page.evaluate(([revision, points]) => window.__sessionFixture.completeHistory(revision, points), [revision, points]);
+  const completeHistory = (revision, data = points) => page.evaluate(([revision, points]) => window.__sessionFixture.completeHistory(revision, points), [revision, data]);
   await publish({ quota });
   await waitHistory(1);
   await completeHistory(1);
   const chart = page.getByRole('img', { name: /最近 24 小时/ });
   await chart.waitFor();
+  const finishAfterSwitch = await verifyUsageSelection(page, chart, working, quota, publish, waitHistory, completeHistory);
   await publish({ quota: { ...quota, recordedAt: quota.recordedAt + 1 } });
-  await waitHistory(1);
+  await waitHistory(2);
 
   await source.selectOption('windows');
   await autoStart.uncheck();
   await page.getByRole('button', { name: '保存设置' }).click();
   await chart.waitFor({ state: 'hidden' });
-  await completeHistory(1);
+  await completeHistory(2);
   assert.equal(await chart.count(), 0, '切换后不显示旧请求返回的历史');
   await publish({ quota, historyRevision: 3, status: 'online' });
   await waitHistory(3);
   await completeHistory(3);
   await chart.waitFor();
+  await finishAfterSwitch();
+  assert.equal(await page.getByRole('region', { name: '选区用量' }).count(), 0, '实际来源变化后不恢复旧选区');
   const saved = await page.evaluate(() => window.__sessionFixture.calls.find(call => call.command === 'update_settings'));
   assert.equal(saved.args.settings.source, 'windows', '没有 WSL 发行版时也可以保存 Windows 本机来源');
   assert.equal(saved.args.settings.autoStartWeeklyWindow, false);
@@ -460,6 +468,157 @@ async function verifySessionDetails(browser) {
 
   assert.deepEqual(errors, []);
   await page.close();
+}
+
+async function verifyUsageSelection(page, chart, working, quota, publish, waitHistory, completeHistory) {
+  const usage = page.getByRole('region', { name: '选区用量' });
+  const requests = () => page.evaluate(() => window.__sessionFixture.usageRequests.map(item => item.args));
+  const finish = (index, result) => page.evaluate(([index, result]) => {
+    const request = window.__sessionFixture.usageRequests[index];
+    if (typeof result === 'string') request.reject(result);
+    else request.resolve(result);
+  }, [index, result]);
+  async function drag(from, to) {
+    await chart.scrollIntoViewIfNeeded();
+    const plot = await chart.locator('line').first().boundingBox();
+    const move = fraction => page.mouse.move(plot.x + plot.width * fraction, plot.y + 40);
+    await move(from);
+    await page.mouse.down();
+    await move(to);
+  }
+  await page.setViewportSize({ width: 1040, height: 620 });
+  await drag(.4, .4);
+  await page.mouse.up();
+  await page.locator('.chart-tooltip').waitFor();
+  assert.deepEqual(await requests(), [], '悬停和单击不扫描日志');
+  await drag(.25, 1.2);
+  await page.locator('.chart-selection-time').waitFor({ timeout: 2000 });
+  assert.deepEqual(await requests(), [], '拖出右侧也要等到松手再读');
+  const now = await page.evaluate(() => Date.now());
+  const refreshed = { ...quota, recordedAt: now / 1000 };
+  await publish({ quota: refreshed });
+  await waitHistory(1);
+  await completeHistory(1, [{ ...refreshed, recordedAt: refreshed.recordedAt - 600 }, refreshed]);
+  await page.mouse.up();
+  await usage.getByText(/索引/).waitFor();
+  const [first] = await requests();
+  assert.equal(first.revision, 1);
+  assert.equal(first.endMs, now);
+  const initialStart = Math.min(now - 120000, quota.recordedAt * 1000 - 60000);
+  assert.ok(Math.abs(first.startMs - (initialStart + (now - initialStart) / 4)) < (now - initialStart) / 500,
+    '矮窗口按实际绘图区而非 SVG 外框定位，拖选中同步不能改变坐标范围');
+
+  await drag(.75, -.2);
+  await page.mouse.up();
+  const second = (await requests())[1];
+  assert.equal(second.startMs, now - 600000, '反向拖出画布取起点');
+  assert.ok(Number.isInteger(second.endMs) && Math.abs(second.endMs - (now - 150000)) < 1200);
+  const row = { detail: working[0], createdMs: second.startMs, firstMs: second.startMs, lastMs: second.endMs - 1,
+    messages: 2, input: 600, output: 100, total: 700, cached: 300, reasoning: 60, agentTokens: 200 };
+  const result = {
+    source: 'WSL · Ubuntu', quotaUsed: 1.5, quotaPartial: true, incomplete: true, unassignedTokens: 123, unknownUnassignedTokens: 77,
+    sessions: [row, { ...row, detail: working[1], createdMs: second.startMs - 1, input: 900, total: 1000, messages: 0 }],
+    unknown: [{ ...row, detail: working[3] }],
+  };
+  await finish(1, result);
+  await usage.getByText('WSL · Ubuntu').waitFor();
+  await finish(0, '旧查询失败');
+  await usage.getByText('1,700', { exact: true }).waitFor();
+  assert.equal(await usage.getByText('旧查询失败').count(), 0);
+  const rows = usage.locator('.usage-session:visible');
+  assert.equal(await rows.count(), 2, '账号不明的会话单列，不合并到当前账号');
+  assert.match(await rows.first().textContent(), /未命名会话.*1,000.*58\.8%/);
+  await rows.first().locator('summary').click();
+  await rows.first().locator('dl').waitFor();
+  assert.match(await rows.first().innerText(), /子代理\s*200/);
+  await usage.getByRole('button', { name: '按项目' }).click();
+  assert.equal(await rows.count(), 2);
+  assert.equal(await usage.getByText('1,700', { exact: true }).count(), 1);
+  await usage.getByText(/^账号未确认/).click();
+  assert.equal(await rows.count(), 3);
+  assert.match(await usage.innerText(), /记录不完整/);
+  assert.match(await usage.innerText(), /123.*Token/);
+  assert.match(await usage.innerText(), /77 Token.*账号和主会话均未确认/);
+  assert.match(await usage.innerText(), /1\.5\s*个百分点/);
+  await page.setViewportSize({ width: 360, height: 660 });
+  await rows.first().locator('summary').click();
+  await rows.first().locator('dl').waitFor();
+  assert.ok(await usage.evaluate(el => el.scrollWidth <= el.clientWidth), '窄面板展开时不横向溢出');
+  await usage.screenshot({ path: path.join(output, 'usage-narrow.png') });
+  await page.keyboard.press('Escape');
+  await usage.waitFor({ state: 'detached' });
+
+  await drag(.2, .6);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal((await requests()).length, 2, '取消拖选不查询');
+  await drag(.1, .7);
+  await page.mouse.up();
+  await finish(2, '日志目录不可用');
+  await usage.getByRole('alert').filter({ hasText: '日志目录不可用' }).waitFor();
+  assert.equal(await usage.getByText('0', { exact: true }).count(), 0);
+  await usage.getByRole('button', { name: '重试' }).click();
+  assert.deepEqual((await requests())[3], (await requests())[2]);
+  await finish(3, { ...result, sessions: [], unknown: [], incomplete: false, quotaUsed: null, unassignedTokens: 0, unknownUnassignedTokens: 0 });
+  await usage.getByText(/没有会话活动/).waitFor();
+  await usage.getByRole('button', { name: '清除选区' }).click();
+  await usage.waitFor({ state: 'detached' });
+  await page.setViewportSize({ width: 1040, height: 760 });
+  await chart.evaluate(element => { element.closest('.trend-panel').style.zoom = '1.25'; });
+  await drag(.1, .7);
+  await page.mouse.up();
+  const zoomed = (await requests())[4];
+  assert.ok(Math.abs(zoomed.endMs - zoomed.startMs - 360000) < 1400, '缩放后按同一时间轴换算');
+  const interval = await usage.locator('time').evaluateAll(times => times.map(el => Date.parse(el.dateTime)));
+  assert.deepEqual(interval, [zoomed.startMs, zoomed.endMs]);
+  await publish({ quota: { ...refreshed, recordedAt: refreshed.recordedAt + 1 } });
+  await waitHistory(1);
+  await completeHistory(1);
+  const missing = { ...row, incomplete: true, input: 0, output: 0, total: 0, reasoning: 0, cached: 0, agentTokens: 0 };
+  await finish(4, { ...result, sessions: [missing], unknown: [] });
+  await usage.getByText('WSL · Ubuntu').waitFor();
+  assert.deepEqual(await usage.locator('time').evaluateAll(times => times.map(el => Date.parse(el.dateTime))),
+    interval, '同步后保留所选的绝对时间');
+  assert.equal((await requests()).length, 5, '普通刷新不重复扫描日志');
+  await chart.evaluate(element => { element.closest('.trend-panel').style.removeProperty('zoom'); });
+  await publish({ quota: { ...refreshed, recordedAt: refreshed.recordedAt + 2 } });
+  await waitHistory(1);
+  await completeHistory(1, '历史暂不可读');
+  await page.getByRole('alert').filter({ hasText: '历史暂不可读' }).waitFor();
+  assert.equal(await chart.count(), 1, '同账号同步失败时保留旧读数');
+  assert.deepEqual(await usage.locator('time').evaluateAll(times => times.map(el => Date.parse(el.dateTime))), interval);
+  assert.deepEqual(await usage.locator('.usage-overview strong').allTextContents().then(values => values.slice(0, 3)),
+    ['1', '2', '—'], '缺失 Token 不影响可确认的会话和消息数');
+  assert.match(await usage.innerText(), /平均 — Token/);
+  await usage.getByRole('button', { name: '按项目' }).click();
+  assert.match(await usage.locator('h4').innerText(), /— Token/);
+  assert.equal(await rows.locator('strong').innerText(), '—');
+  assert.equal(await rows.locator('.usage-share').innerText(), '—');
+  await rows.locator('summary').click();
+  await rows.locator('dl').waitFor();
+  assert.deepEqual(await rows.locator('dd').allTextContents(), Array(5).fill('—'));
+  await page.getByRole('button', { name: '7 天' }).click();
+  await usage.waitFor({ state: 'detached' });
+  await waitHistory(1);
+  await completeHistory(1, '首次读取失败');
+  await page.getByRole('alert').filter({ hasText: '首次读取失败' }).waitFor();
+  assert.equal(await page.locator('.history-chart').count(), 0, '新范围首次失败时不展示旧范围数据');
+  await page.getByRole('button', { name: '24 小时' }).click();
+  await waitHistory(1);
+  await completeHistory(1);
+  await drag(.1, .8);
+  await page.mouse.up();
+  await usage.waitFor();
+  await publish({ historyRevision: 2 });
+  await waitHistory(2);
+  await completeHistory(2);
+  await chart.waitFor();
+  await finish(5, result);
+  assert.equal(await usage.count(), 0, '相同来源切换账号不显示上个账号的会话');
+  await drag(.2, .6);
+  await page.mouse.up();
+  assert.equal((await requests())[6].revision, 2);
+  return () => finish(6, result);
 }
 // 演示模式覆盖额外重置的展示，不访问真实 API。
 async function verifyExtraReset(browser) {
@@ -674,7 +833,7 @@ try {
       container.id = id;
       container.style.cssText = 'padding:30px;background:#fffefa;width:1040px';
       document.body.append(container);
-      createRoot(container).render(React.createElement(HistoryChart, { points, hours: 24, loading: false }));
+      createRoot(container).render(React.createElement(HistoryChart, { points, hours: 24, revision: 0, loading: false }));
     }
     const now = Math.floor(Date.now() / 1000);
     const offsets = [[0, 65, 'a'], [180, 65, 'a'], [240, 65, 'b'], [300, 65, 'b'], [360, 64, 'c'], [420, 64, 'd'], [540, 64, 'd'], [600, 64, 'e'], [780, 64, 'e'], [840, 64, 'f'], [960, 64, 'f'], [1200, 62, 'f'], [1440, 61, 'f'], [1500, 60, 'f'], [1560, 60, 'g'], [1740, 60, 'g']];

@@ -189,7 +189,7 @@ fn record_quota(
     let persisted = data
         .store
         .record_for_source(source.cache_key(), quota, data.next_sample_starts_segment)
-        .and_then(|_| data.store.prune(now() - 90 * 86400));
+        .and_then(|_| data.store.prune(crate::state::history_cutoff()));
     if persisted.is_err() {
         data.status = "offline";
         data.next_sample_starts_segment = true;

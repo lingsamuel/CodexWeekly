@@ -7,6 +7,7 @@ use serde::Serialize;
 use std::{path::Path, time::Duration};
 
 mod samples;
+pub mod usage;
 mod weekly_activation;
 pub use weekly_activation::{is_rolling_estimate, ActivationDecision, ACTIVATION_SAMPLE_INTERVAL};
 
@@ -62,6 +63,7 @@ impl Store {
         )?;
         let store = Self { connection };
         store.initialize_samples()?;
+        store.initialize_usage()?;
         Ok(store)
     }
 
@@ -136,6 +138,19 @@ impl Store {
         until: i64,
         max_points: usize,
     ) -> rusqlite::Result<Vec<HistoryPoint>> {
+        Ok(downsample(
+            self.history_points(account, since, until)?,
+            max_points,
+        ))
+    }
+
+    /// 曲线与区间统计共用未经降采样的真实读数、账号关联及同秒去重逻辑。
+    fn history_points(
+        &self,
+        account: &str,
+        since: i64,
+        until: i64,
+    ) -> rusqlite::Result<Vec<HistoryPoint>> {
         if since > until {
             return Ok(Vec::new());
         }
@@ -165,7 +180,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         points.dedup_by_key(|point| point.sample.recorded_at);
         // 分段在采集时持久化；修改设置或缩放图表不会重新解释历史断线。
-        Ok(downsample(points, max_points))
+        Ok(points)
     }
 
     // 同一邮箱关联多个账号 ID 时，历史和发送次数都保留各自的归属。
@@ -184,6 +199,7 @@ impl Store {
             "DELETE FROM weekly_observations WHERE recorded_at<?1",
             [before],
         )?;
+        transaction.execute("DELETE FROM usage_events WHERE at_ms<?1", [before * 1000])?;
         transaction.execute("DELETE FROM source_latest WHERE recorded_at<?1", [before])?;
         transaction.commit()
     }

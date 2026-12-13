@@ -36,42 +36,8 @@ impl Activity {
         source: &CodexSource,
         revision: u64,
     ) -> Result<SessionCounts, String> {
-        let mut cursor = None::<String>;
-        let mut receipts_available = true;
-        let mut threads = HashMap::<String, SessionThread>::new();
-        let mut cursors = HashSet::new();
-        loop {
-            let response = daemon
-                .rpc(
-                    source,
-                    revision,
-                    json!({
-                        "method": "thread/list",
-                        "params": {
-                            "limit": 100,
-                            "sortKey": "updated_at",
-                            "sourceKinds": ["cli", "vscode", "appServer"],
-                            "archived": false,
-                            "useStateDbOnly": true,
-                            "cursor": cursor,
-                        },
-                    }),
-                )
-                .await?;
-            let page = parse_thread_page(&response)?;
-            receipts_available &= page.read_states_available;
-            for thread in page.threads {
-                threads.entry(thread.id.clone()).or_insert(thread);
-            }
-            cursor = page.next_cursor;
-            let Some(next) = &cursor else {
-                break;
-            };
-            if !cursors.insert(next.clone()) || cursors.len() >= 256 {
-                return Err("Codex 会话分页未完成，已隐藏不完整的计数。".into());
-            }
-        }
-        let threads: Vec<_> = threads.into_values().collect();
+        let (threads, receipts_available) =
+            Self::list_threads(daemon, source, revision, false, None).await?;
         let keys: HashSet<_> = threads
             .iter()
             .filter_map(SessionThread::completion_key)
@@ -115,18 +81,65 @@ impl Activity {
         ))
     }
 
-    async fn fill_projects(
+    async fn list_threads(
         daemon: &Daemon,
         source: &CodexSource,
         revision: u64,
-        counts: &mut SessionCounts,
+        archived: bool,
+        wanted: Option<&HashSet<String>>,
+    ) -> Result<(Vec<SessionThread>, bool), String> {
+        let mut cursor = None::<String>;
+        let mut receipts_available = true;
+        let mut threads = HashMap::<String, SessionThread>::new();
+        let mut cursors = HashSet::new();
+        loop {
+            let response = daemon
+                .rpc(
+                    source,
+                    revision,
+                    json!({
+                        "method": "thread/list",
+                        "params": {
+                            "limit": 100,
+                            "sortKey": "updated_at",
+                            "sourceKinds": ["cli", "vscode", "appServer"],
+                            "archived": archived,
+                            "useStateDbOnly": true,
+                            "cursor": cursor,
+                        },
+                    }),
+                )
+                .await?;
+            let page = parse_thread_page(&response)?;
+            receipts_available &= page.read_states_available;
+            for thread in page.threads {
+                if wanted.is_none_or(|ids| ids.contains(&thread.id)) {
+                    threads.entry(thread.id.clone()).or_insert(thread);
+                }
+            }
+            if wanted.is_some_and(|ids| ids.len() == threads.len()) {
+                break;
+            }
+            cursor = page.next_cursor;
+            let Some(next) = &cursor else {
+                break;
+            };
+            if !cursors.insert(next.clone()) || cursors.len() >= 256 {
+                return Err("Codex 会话分页未完成，已隐藏不完整的计数。".into());
+            }
+        }
+        let threads: Vec<_> = threads.into_values().collect();
+        Ok((threads, receipts_available))
+    }
+
+    async fn fill_projects<'a>(
+        daemon: &Daemon,
+        source: &CodexSource,
+        revision: u64,
+        details: impl Iterator<Item = &'a mut SessionDetail>,
     ) {
         let mut projects = HashMap::<String, Vec<&mut SessionDetail>>::new();
-        for detail in counts
-            .working_details
-            .iter_mut()
-            .chain(counts.unread_completed_details.iter_mut().flatten())
-        {
+        for detail in details {
             if let Some(project_id) = detail.project_id.take() {
                 projects.entry(project_id).or_default().push(detail);
             }
@@ -179,6 +192,62 @@ impl Activity {
             cursor = Some(next.to_owned());
         }
     }
+}
+
+/// 用量分析只补全名称和项目，不查询轮次，不改变未读回执或正在运行的气泡状态。
+pub(crate) async fn describe_usage(
+    daemon: &Daemon,
+    source: &CodexSource,
+    revision: u64,
+    report: &mut limit_core::store::usage::UsageReport,
+) {
+    let mut wanted: HashSet<_> = report
+        .sessions
+        .iter()
+        .chain(&report.unknown)
+        .map(|row| row.detail.id.clone())
+        .collect();
+    for archived in [false, true] {
+        if wanted.is_empty() {
+            break;
+        }
+        let Ok((threads, _)) =
+            Activity::list_threads(daemon, source, revision, archived, Some(&wanted)).await
+        else {
+            break;
+        };
+        let names = threads
+            .into_iter()
+            .map(|thread| {
+                wanted.remove(&thread.id);
+                (thread.id.clone(), thread.detail(None))
+            })
+            .collect::<HashMap<_, _>>();
+        for row in report.sessions.iter_mut().chain(&mut report.unknown) {
+            let detail = &mut row.detail;
+            if let Some(live) = names.get(&detail.id) {
+                if live.title.is_some() {
+                    detail.title.clone_from(&live.title);
+                }
+                if live.project_group_key.is_some() {
+                    detail.project_id.clone_from(&live.project_id);
+                    detail.project_group_key.clone_from(&live.project_group_key);
+                    detail.working_directory.clone_from(&live.working_directory);
+                }
+            }
+        }
+    }
+    Activity::fill_projects(
+        daemon,
+        source,
+        revision,
+        report
+            .sessions
+            .iter_mut()
+            .chain(&mut report.unknown)
+            .map(|row| &mut row.detail),
+    )
+    .await;
 }
 
 pub fn start(app: AppHandle, started_at: i64) {
@@ -266,7 +335,15 @@ async fn refresh_counts(
     // 项目名称可独立降级为工作目录。查询失败时保留计数和标题。
     let _ = tokio::time::timeout(
         Duration::from_secs(2),
-        Activity::fill_projects(daemon, source, revision, &mut counts),
+        Activity::fill_projects(
+            daemon,
+            source,
+            revision,
+            counts
+                .working_details
+                .iter_mut()
+                .chain(counts.unread_completed_details.iter_mut().flatten()),
+        ),
     )
     .await;
     Ok(counts)
