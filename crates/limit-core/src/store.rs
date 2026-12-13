@@ -200,6 +200,7 @@ impl Store {
             [before],
         )?;
         transaction.execute("DELETE FROM usage_events WHERE at_ms<?1", [before * 1000])?;
+        self.prune_usage_turns(before * 1000)?;
         transaction.execute("DELETE FROM source_latest WHERE recorded_at<?1", [before])?;
         transaction.commit()
     }

@@ -55,6 +55,19 @@ pub struct UsageSession {
     pub reasoning: i64,
     pub agent_tokens: i64,
     pub incomplete: bool,
+    pub breakdown: Vec<UsageBreakdown>,
+}
+
+/// 同一顶层会话的一种模型与推理强度组合，缺失字段单独保留。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBreakdown {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub messages: i64,
+    pub total: i64,
+    pub agent_tokens: i64,
+    pub incomplete: bool,
 }
 
 impl Store {
@@ -115,7 +128,6 @@ impl Store {
             // 账号未知的子代理不能凭父链推定账号。
             let unknown = origin.account.is_none() || root.account.is_none();
             if origin.parent.is_some() {
-                entry.agent_tokens = entry.total;
                 entry.detail = root.detail();
                 entry.created_ms = root.created;
             }
@@ -146,9 +158,10 @@ impl Store {
         range: Range<i64>,
         logs: &HashMap<i64, LogState>,
         incomplete: &mut bool,
-    ) -> rusqlite::Result<HashMap<i64, UsageSession>> {
+    ) -> rusqlite::Result<Vec<(i64, UsageSession)>> {
         // 文件白名单已限定来源和账号。只有存在副本时才跨文件核对最早时间，
         // 避免重放事件落在选区外时，另一份副本又被计入相邻选区。
+        // 响应与轮次配置可能分属同一会话的两个副本。先合并轮次，冲突字段留空，避免多行联接放大消耗。
         let ids = serde_json::to_string(&logs.keys().collect::<Vec<_>>())
             .expect("文件序号可编码为数字数组");
         let mut stmt = self.connection.prepare(
@@ -156,8 +169,13 @@ impl Store {
                 SELECT id,json_extract(state,'$.thread') AS thread,
                        count(*) OVER (PARTITION BY json_extract(state,'$.thread')) AS copies
                 FROM usage_logs WHERE id IN (SELECT value FROM json_each(?1))
+             ), turns AS MATERIALIZED (
+                SELECT f.thread,t.turn_id,
+                       CASE WHEN min(t.model)=max(t.model) THEN min(t.model) END AS model,
+                       CASE WHEN min(t.effort)=max(t.effort) THEN min(t.effort) END AS effort
+                FROM files f JOIN usage_turns t ON t.log_id=f.id GROUP BY f.thread,t.turn_id
              ), selected AS (
-                SELECT e.*,max(e.event_key LIKE 'm:%') OVER (PARTITION BY f.thread,e.at_ms) AS has_item
+                SELECT e.*,f.thread,max(e.event_key LIKE 'm:%') OVER (PARTITION BY f.thread,e.at_ms) AS has_item
                 FROM usage_events e JOIN files f ON f.id=e.log_id
                 WHERE e.at_ms>=?2 AND e.at_ms<?3 AND (f.copies=1 OR NOT EXISTS (
                     SELECT 1 FROM files other JOIN usage_events earlier ON earlier.log_id=other.id
@@ -165,12 +183,15 @@ impl Store {
                       AND (earlier.at_ms,earlier.log_id)<(e.at_ms,e.log_id)
                 ))
              )
-             SELECT log_id, min(at_ms) FILTER (WHERE NOT missing),max(at_ms) FILTER (WHERE NOT missing),
-                    sum(message),sum(total),sum(input),sum(cached),sum(output),sum(reasoning),max(missing)
-             FROM selected WHERE NOT (has_item AND event_key LIKE 'legacy:%')
-             GROUP BY log_id")?;
+             SELECT s.log_id, min(s.at_ms) FILTER (WHERE NOT missing),max(s.at_ms) FILTER (WHERE NOT missing),
+                    sum(message),sum(total),sum(input),sum(cached),sum(output),sum(reasoning),
+                    max(max(missing)) OVER (PARTITION BY s.log_id),
+                    coalesce(s.reported_model,t.model) AS model_name,t.effort
+             FROM selected s LEFT JOIN turns t ON t.thread=s.thread AND t.turn_id=s.turn_id
+             WHERE NOT (has_item AND event_key LIKE 'legacy:%')
+             GROUP BY s.log_id,model_name,t.effort")?;
         let mut rows = stmt.query(params![ids, range.start, range.end])?;
-        let mut totals = HashMap::new();
+        let mut totals = Vec::new();
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
             let Some(log) = logs.get(&id) else {
@@ -179,23 +200,36 @@ impl Store {
             let missing: bool = row.get(9)?;
             *incomplete |= missing;
             if let Some(first_ms) = row.get::<_, Option<i64>>(1)? {
-                totals.insert(
+                // 先按实际执行会话的配置拆分，再沿父链汇总。子代理的消息在解析阶段已排除。
+                let messages = row.get(3)?;
+                let total = row.get(4)?;
+                let agent_tokens = if log.parent.is_some() { total } else { 0 };
+                let part = UsageBreakdown {
+                    model: row.get(10)?,
+                    effort: row.get(11)?,
+                    messages,
+                    total,
+                    agent_tokens,
+                    incomplete: missing,
+                };
+                totals.push((
                     id,
                     UsageSession {
                         detail: log.detail(),
                         created_ms: log.created,
                         first_ms,
                         last_ms: row.get(2)?,
-                        messages: row.get(3)?,
-                        total: row.get(4)?,
+                        messages,
+                        total,
                         input: row.get(5)?,
                         cached: row.get(6)?,
                         output: row.get(7)?,
                         reasoning: row.get(8)?,
-                        agent_tokens: 0,
+                        agent_tokens,
                         incomplete: missing,
+                        breakdown: vec![part],
                     },
-                );
+                ));
             }
         }
         Ok(totals)
@@ -247,6 +281,20 @@ impl UsageSession {
         self.reasoning += other.reasoning;
         self.agent_tokens += other.agent_tokens;
         self.incomplete |= other.incomplete;
+        for part in other.breakdown {
+            if let Some(existing) = self
+                .breakdown
+                .iter_mut()
+                .find(|p| p.model == part.model && p.effort == part.effort)
+            {
+                existing.messages += part.messages;
+                existing.total += part.total;
+                existing.agent_tokens += part.agent_tokens;
+                existing.incomplete |= part.incomplete;
+            } else {
+                self.breakdown.push(part);
+            }
+        }
     }
 }
 

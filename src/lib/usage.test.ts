@@ -9,6 +9,7 @@ function session(id: string, createdMs: number | null, projectGroupKey = 'web'):
     detail: { id, title: null, project: '工作区', projectGroupKey, workingDirectory: null, completionId: null },
     createdMs, firstMs: 100, lastMs: 110, messages: 1,
     input: 30, cached: 10, output: 20, reasoning: 5, agentTokens: 30, total: 50,
+    breakdown: [{ model: 'gpt-5', effort: 'high', messages: 1, total: 50, agentTokens: 30, incomplete: false }],
   };
 }
 
@@ -79,4 +80,58 @@ test('可确认的部分用量正常合计，完整的纯消息会话保留真�
   assert.equal(mixed.messages, 2);
   assert.equal(mixed.average, 25);
   assert.deepEqual(usage.sumTokens([{ ...session('B', 100), incomplete: true }]), { total: 50, incomplete: true });
+});
+
+const switched = {
+  ...session('B', 100), messages: 3,
+  breakdown: [
+    { model: 'gpt-5', effort: 'high', messages: 1, total: 5, agentTokens: 0, incomplete: false },
+    { model: 'gpt-5', effort: 'xhigh', messages: 2, total: 15, agentTokens: 0, incomplete: false },
+    { model: 'mini', effort: 'high', messages: 0, total: 30, agentTokens: 30, incomplete: false },
+  ],
+};
+
+test('同一会话切换档位后在模型组内只计一次，按组内贡献排序，子代理保留自己的模型', () => {
+  const groups = usage.groupUsage([switched, session('A', 99)], 'model');
+  assert.deepEqual(groups.map(g => [g.name, g.sessions.length, g.messages, g.total]), [
+    ['gpt-5', 2, 4, 70], ['mini', 1, 0, 30],
+  ]);
+  assert.deepEqual(groups[0].sessions.map(row => [row.detail.id, row.messages, row.total, row.agentTokens]), [
+    ['A', 1, 50, 30], ['B', 3, 20, 0],
+  ]);
+  assert.equal(groups[1].sessions[0].agentTokens, 30);
+});
+
+test('模型、档位及其组合按用量降序排列，跨组会话不增加概览，切换分组不改变明细', () => {
+  const rows = [switched, session('A', 99)];
+  const original = structuredClone(rows);
+  const expected = {
+    model: [70, 30],
+    effort: [85, 15],
+    combination: [55, 30, 15],
+  };
+  for (const mode of ['model', 'effort', 'combination'] as const) {
+    const groups = usage.groupUsage(rows, mode);
+    assert.deepEqual(groups.map(group => group.total), expected[mode]);
+    assert.equal(groups.reduce((sum, group) => sum + group.messages, 0), 4);
+    assert.equal(groups[0].sessions.length, 2);
+  }
+  assert.deepEqual(rows, original);
+  assert.equal(usage.summarizeUsage(rows, 100, 200).sessions.length, 2);
+});
+
+test('未知模型与未知档位分别归组，缺失用量不抹去已确认的值或纯消息组的零消耗', () => {
+  const rows = [{ ...noTokens, incomplete: true, messages: 2, breakdown: [
+    { model: null, effort: 'high', messages: 1, total: 0, agentTokens: 0, incomplete: true },
+    { model: 'gpt-5', effort: null, messages: 1, total: 0, agentTokens: 0, incomplete: false },
+  ] }, session('B', 99)];
+  assert.deepEqual(usage.groupUsage(rows, 'combination').map(g => [g.name, g.total]), [
+    ['gpt-5 × high', 50], ['未知 × high', null], ['gpt-5 × 未知', 0],
+  ]);
+  assert.deepEqual(usage.groupUsage(rows, 'effort').map(g => [g.name, g.total, g.incomplete]), [
+    ['high', 50, true], ['未知', 0, false],
+  ]);
+  assert.deepEqual(usage.groupUsage(rows, 'model').map(g => [g.name, g.messages, g.total]), [
+    ['gpt-5', 2, 50], ['未知', 1, null],
+  ]);
 });

@@ -1,8 +1,8 @@
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { dateTime, percent } from '../lib/format';
 import { groupProjects, projectLabel, sessionTitle } from '../lib/sessionDetails';
 import type { UsageResult, UsageSession } from '../lib/types';
-import { summarizeUsage, sumTokens } from '../lib/usage';
+import { byTokens, groupUsage, summarizeUsage, sumTokens, usageDimension } from '../lib/usage';
 import { Icon } from './Icon';
 
 export interface UsageSelection {
@@ -15,6 +15,24 @@ export interface UsageSelection {
 const count = new Intl.NumberFormat('zh-CN').format;
 const tokens = (value: number | null) => value === null ? '—' : count(value);
 const rate = (value: number | null) => value === null ? '—' : `${percent(value)}%`;
+const views = [
+  { id: 'session', label: '按会话', column: '会话 / 项目' },
+  { id: 'project', label: '按项目', column: '项目 / 会话' },
+  { id: 'model', label: '按模型', column: '模型' },
+  { id: 'effort', label: '按档位', column: '推理档位' },
+  { id: 'combination', label: '模型 × 档位', column: '模型 × 档位' },
+] as const;
+type View = typeof views[number];
+type UsageRow = UsageSession | ReturnType<typeof groupUsage>[number];
+const attribution = '消息和推理档位按本轮配置统计。Token 优先采用响应上报的模型，未上报时沿用本轮配置。消息和 Token 可能分属不同模型。';
+
+/** 记录缺失且没有可确认的消耗时，合计和子项一起显示为未知。 */
+function tokenDisplay({ total, incomplete }: { total: number | null; incomplete?: boolean }) {
+  const amount = incomplete && !total ? null : total;
+  const note = incomplete && <small>{amount === null ? 'Token 未知' : '仅统计部分用量'}</small>;
+  const format = (value: number) => tokens(amount === null ? null : value);
+  return { amount, note, format };
+}
 
 /** 拖动预览和查询结果共用同一时间精度，短选区的边界也需能相互区分。 */
 export function UsageTimes({ startMs, endMs, activity = false }: { startMs: number; endMs: number; activity?: boolean }) {
@@ -25,25 +43,13 @@ export function UsageTimes({ startMs, endMs, activity = false }: { startMs: numb
   </span>;
 }
 
-function SessionRow({ row, total, grouped }: { row: UsageSession; total: number | null; grouped: boolean }) {
-  const [open, setOpen] = useState(false);
-  const missing = row.incomplete && row.total === 0;
-  const rowTokens = (value: number) => tokens(missing ? null : value);
-  const share = total && !missing ? row.total / total * 100 : null;
-  return <details className="usage-session" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="usage-columns">
-      <span className="usage-title"><span>{sessionTitle(row.detail)}</span>
-        {!grouped && <small>{projectLabel(row.detail)}</small>}
-        {row.incomplete && <small>{missing ? 'Token 未知' : '仅统计部分用量'}</small>}
-      </span>
-      <span>{count(row.messages)}</span>
-      <strong>{rowTokens(row.total)}</strong>
-      <span className="usage-share">
-        {share !== null && <span className="usage-track"><span style={{ width: `${share}%` }} /></span>}
-        {rate(share)}
-      </span>
-    </summary>
-    {open && <div className="usage-breakdown">
+/** 会话展开看模型与档位，分组展开看主会话。两者都只展示该行范围内的用量。 */
+function UsageDetails({ row }: { row: UsageRow }) {
+  const { format: rowTokens } = tokenDisplay(row);
+  const grouped = 'sessions' in row;
+  const parts = grouped ? row.sessions : [...row.breakdown].sort(byTokens);
+  return <div className="usage-breakdown">
+    {!grouped && <>
       <p>首末活动 <UsageTimes startMs={row.firstMs} endMs={row.lastMs} activity /></p>
       <dl>
         <div><dt>输入</dt><dd>{rowTokens(row.input)}</dd></div>
@@ -52,31 +58,70 @@ function SessionRow({ row, total, grouped }: { row: UsageSession; total: number 
         <div><dt>其中推理输出</dt><dd>{rowTokens(row.reasoning)}</dd></div>
         <div><dt>含子代理</dt><dd>{rowTokens(row.agentTokens)}</dd></div>
       </dl>
-    </div>}
+    </>}
+    <table>
+      <thead><tr>
+        <th scope="col" title={attribution}>{grouped ? '会话 / 项目' : '模型 × 档位'}</th>
+        <th scope="col">用户消息</th><th scope="col">Token</th><th scope="col">含子代理</th>
+      </tr></thead>
+      <tbody>{parts.map(part => {
+        const { key, name } = 'detail' in part ? { key: part.detail.id, name: sessionTitle(part.detail) }
+          : usageDimension(part, 'combination');
+        const { amount, note, format } = tokenDisplay(part);
+        return <tr key={key}>
+          <th scope="row">{name}{'detail' in part && <small>{projectLabel(part.detail)}</small>}{note}</th>
+          <td>{count(part.messages)}</td><td>{tokens(amount)}</td><td>{format(part.agentTokens)}</td>
+        </tr>;
+      })}</tbody>
+    </table>
+  </div>;
+}
+
+function UsageItem({ row, total, project }: { row: UsageRow; total: number | null; project?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const { amount, note } = tokenDisplay(row);
+  const share = total && amount !== null ? amount / total * 100 : null;
+  return <details className="usage-session" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="usage-columns">
+      <span className="usage-title">
+        {'sessions' in row
+          ? <><span>{row.name}</span><small>{count(row.sessions.length)} 个会话</small></>
+          : <><span>{sessionTitle(row.detail)}</span>{!project && <small>{projectLabel(row.detail)}</small>}</>}
+        {note}
+      </span>
+      <span>{count(row.messages)}</span>
+      <strong>{tokens(amount)}</strong>
+      <span className="usage-share">
+        {share !== null && <span className="usage-track"><span style={{ width: `${share}%` }} /></span>}
+        {rate(share)}
+      </span>
+    </summary>
+    {open && <UsageDetails row={row} />}
   </details>;
 }
 
-function SessionList({ sessions, total, grouped }: { sessions: UsageSession[]; total: number | null; grouped: boolean }) {
-  const renderRow = (row: UsageSession) => <SessionRow key={row.detail.id} row={row} total={total} grouped={grouped} />;
-  return <div className="usage-list">
+function UsageList({ sessions, total, view }: { sessions: UsageSession[]; total: number | null; view: View }) {
+  const renderRow = (row: UsageSession) => <UsageItem key={row.detail.id} row={row} total={total} project={view.id === 'project'} />;
+  return <div className="usage-list" key={view.id}>
     <div className="usage-columns usage-labels">
-      <span>{grouped ? '项目 / 会话' : '会话 / 项目'}</span><span>用户消息</span><span>Token</span><span>Token 占比</span>
+      <span>{view.column}</span><span>用户消息</span><span>Token</span><span>Token 占比</span>
     </div>
-    {grouped ? groupProjects(sessions).map(([key, project]) => {
+    {view.id === 'project' ? groupProjects(sessions).map(([key, project]) => {
       const subtotal = sumTokens(project.sessions);
       return <section key={key ?? 'unassigned'} className="usage-project">
         <h4><span>{project.name}</span><span>{project.sessions.length} 个会话 · {tokens(subtotal.total)} Token{subtotal.incomplete && subtotal.total !== null && '（部分）'}</span></h4>
         {project.sessions.map(renderRow)}
       </section>;
-    }) : sessions.map(renderRow)}
+    }) : view.id === 'session' ? sessions.map(renderRow)
+      : groupUsage(sessions, view.id).map(group => <UsageItem key={group.key} row={group} total={total} />)}
   </div>;
 }
 
 // 让图表游标独立于大量会话行，移动鼠标时无需再次排序和渲染列表。
 const UsageReport = memo(function UsageReport({ result, startMs, endMs }: { result: UsageResult; startMs: number; endMs: number }) {
-  const [grouped, setGrouped] = useState(false);
-  const current = summarizeUsage(result.sessions, startMs, endMs);
-  const unknown = summarizeUsage(result.unknown, startMs, endMs);
+  const [view, setView] = useState<View>(views[0]);
+  const current = useMemo(() => summarizeUsage(result.sessions, startMs, endMs), [result.sessions, startMs, endMs]);
+  const unknown = useMemo(() => summarizeUsage(result.unknown, startMs, endMs), [result.unknown, startMs, endMs]);
   const unclassified = current.sessions.length - current.created - current.continued;
   const missing = result.incomplete && !current.sessions.length;
   const incomplete = result.incomplete || current.incomplete || unknown.incomplete;
@@ -106,16 +151,16 @@ const UsageReport = memo(function UsageReport({ result, startMs, endMs }: { resu
     {(current.sessions.length > 0 || unknown.sessions.length > 0) && <div className="panel-heading usage-list-heading">
       <h3>会话明细</h3>
       <div className="range-control" role="group" aria-label="会话展示方式">
-        <button aria-pressed={!grouped} onClick={() => setGrouped(false)}>按会话</button>
-        <button aria-pressed={grouped} onClick={() => setGrouped(true)}>按项目</button>
+        {views.map(item => <button key={item.id} aria-pressed={view === item} onClick={() => setView(item)}>{item.label}</button>)}
       </div>
     </div>}
-    {current.sessions.length > 0 ? <SessionList sessions={current.sessions} total={current.total} grouped={grouped} />
+    {view.id !== 'session' && view.id !== 'project' && <p className="usage-attribution">{attribution}</p>}
+    {current.sessions.length > 0 ? <UsageList sessions={current.sessions} total={current.total} view={view} />
       : <p className="usage-state" role="status">{missing ? '没有可确认的当前账号记录。' : '当前账号在所选时段没有会话活动。'}</p>}
     {unknown.sessions.length > 0 && <details className="usage-unknown">
       <summary>账号未确认 · {unknown.sessions.length} 个会话 · {tokens(unknown.total)} Token</summary>
       <p>这些记录未计入当前账号，以下占比仅按账号未确认的 Token 计算。</p>
-      <SessionList sessions={unknown.sessions} total={unknown.total} grouped={grouped} />
+      <UsageList sessions={unknown.sessions} total={unknown.total} view={view} />
     </details>}
   </>;
 });

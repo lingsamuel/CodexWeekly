@@ -1,5 +1,5 @@
 use super::{
-    events::{Event, LogState},
+    events::{LogEntry, LogState},
     Store, UsageError,
 };
 use rusqlite::params;
@@ -22,7 +22,12 @@ struct Checkpoint {
 
 impl Store {
     pub(in crate::store) fn initialize_usage(&self) -> rusqlite::Result<()> {
-        self.connection.execute_batch(
+        let db = &self.connection;
+        if db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? >= 2 {
+            return Ok(());
+        }
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS usage_logs (
                 id INTEGER PRIMARY KEY, source_key TEXT NOT NULL, filename TEXT NOT NULL,
                 modified INTEGER NOT NULL, position INTEGER NOT NULL, guard BLOB NOT NULL,
@@ -34,8 +39,19 @@ impl Store {
                 cached INTEGER NOT NULL, output INTEGER NOT NULL, reasoning INTEGER NOT NULL,
                 PRIMARY KEY(log_id,event_key)
              ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS usage_time ON usage_events(at_ms);",
-        )
+             CREATE INDEX IF NOT EXISTS usage_time ON usage_events(at_ms);
+             ALTER TABLE usage_events ADD COLUMN turn_id TEXT;
+             ALTER TABLE usage_events ADD COLUMN reported_model TEXT;
+             CREATE TABLE usage_turns (
+                log_id INTEGER NOT NULL, turn_id TEXT NOT NULL, at_ms INTEGER NOT NULL,
+                model TEXT, effort TEXT, PRIMARY KEY(log_id,turn_id)
+             ) WITHOUT ROWID;
+             CREATE INDEX usage_turn_time ON usage_turns(at_ms);",
+        )?;
+        // 0.1.25 没有轮次字段。只使旧断点失效，按来源在下次选区查询时逐文件原子替换。
+        tx.execute("UPDATE usage_logs SET position=0", [])?;
+        tx.pragma_update(None, "user_version", 2)?;
+        tx.commit()
     }
 
     /// 归档前后文件名不变。每次只枚举目录与文件元数据，内容仅在有变化时读取。
@@ -87,7 +103,9 @@ impl Store {
                     .unwrap_or_default()
                     .as_nanos() as i64;
                 let checkpoint = match logs.remove(name.as_ref()) {
-                    Some(c) if c.modified == modified && c.position == meta.len() => {
+                    Some(c)
+                        if c.position > 0 && c.modified == modified && c.position == meta.len() =>
+                    {
                         active.insert(c.id, c.state);
                         continue;
                     }
@@ -110,12 +128,29 @@ impl Store {
         if !incomplete && !logs.is_empty() {
             let tx = self.connection.unchecked_transaction()?;
             for stale in logs.values() {
-                tx.execute("DELETE FROM usage_events WHERE log_id=?1", [stale.id])?;
+                clear_log(&tx, stale.id)?;
                 tx.execute("DELETE FROM usage_logs WHERE id=?1", [stale.id])?;
             }
             tx.commit()?;
         }
+        self.prune_usage_turns(cutoff)?;
         Ok((active, incomplete))
+    }
+
+    /// 一轮执行可能跨过历史保留期边界。仍有事件引用或尚在执行时，保留同一来源同一会话的轮次信息。
+    pub(in crate::store) fn prune_usage_turns(&self, before_ms: i64) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "DELETE FROM usage_turns WHERE at_ms<?1 AND NOT EXISTS (
+                SELECT 1 FROM usage_logs origin JOIN usage_logs copy
+                ON copy.source_key=origin.source_key
+                  AND json_extract(copy.state,'$.thread')=json_extract(origin.state,'$.thread')
+                WHERE origin.id=usage_turns.log_id AND (
+                  json_extract(copy.state,'$.active_turn')=usage_turns.turn_id OR EXISTS (
+                    SELECT 1 FROM usage_events e WHERE e.log_id=copy.id AND e.turn_id=usage_turns.turn_id
+                  )
+                )
+            )",[before_ms])?;
+        Ok(())
     }
 
     fn checkpoints(&self, source: &str) -> Result<HashMap<String, Checkpoint>, UsageError> {
@@ -144,7 +179,7 @@ impl Store {
         source: &str,
         name: &str,
         next: &Checkpoint,
-        events: Vec<Event>,
+        events: Vec<LogEntry>,
         replace: bool,
     ) -> Result<i64, UsageError> {
         let tx = self.connection.unchecked_transaction()?;
@@ -155,13 +190,30 @@ impl Store {
             params![source,name,next.modified,next.position as i64,next.guard,serde_json::to_string(&next.state)?],
             |row|row.get(0))?;
         if replace {
-            tx.execute("DELETE FROM usage_events WHERE log_id=?1", [id])?;
+            clear_log(&tx, id)?;
         }
         {
             let mut insert = tx.prepare_cached(
-                "INSERT INTO usage_events(log_id,event_key,at_ms,message,missing,total,input,cached,output,reasoning)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(log_id,event_key) DO NOTHING")?;
-            for e in events {
+                "INSERT INTO usage_events(log_id,event_key,at_ms,message,missing,total,input,cached,output,reasoning,turn_id,reported_model)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(log_id,event_key) DO NOTHING")?;
+            let mut turn = tx.prepare_cached(
+                "INSERT INTO usage_turns(log_id,turn_id,at_ms,model,effort)
+                 VALUES(?1,?2,?3,?4,?5) ON CONFLICT(log_id,turn_id) DO UPDATE SET
+                 model=coalesce(model,excluded.model),effort=coalesce(effort,excluded.effort)",
+            )?;
+            for entry in events {
+                let e = match entry {
+                    LogEntry::Turn {
+                        id: turn_id,
+                        time,
+                        model,
+                        effort,
+                    } => {
+                        turn.execute(params![id, turn_id, time, model, effort])?;
+                        continue;
+                    }
+                    LogEntry::Activity(e) => e,
+                };
                 let token = e.usage;
                 insert.execute(params![
                     id,
@@ -173,13 +225,21 @@ impl Store {
                     token.input_tokens,
                     token.cached_input_tokens,
                     token.output_tokens,
-                    token.reasoning_output_tokens
+                    token.reasoning_output_tokens,
+                    e.turn,
+                    e.reported_model
                 ])?;
             }
         }
         tx.commit()?;
         Ok(id)
     }
+}
+
+fn clear_log(tx: &rusqlite::Transaction<'_>, id: i64) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM usage_events WHERE log_id=?1", [id])?;
+    tx.execute("DELETE FROM usage_turns WHERE log_id=?1", [id])?;
+    Ok(())
 }
 
 // 文件变长也可能是截断后重写。校验上次断点之前的一小段，避免直接跳进新日志中间。
@@ -197,12 +257,12 @@ fn read_changes(
     modified: i64,
     len: u64,
     cutoff: i64,
-) -> io::Result<(Checkpoint, Vec<Event>, bool)> {
+) -> io::Result<(Checkpoint, Vec<LogEntry>, bool)> {
     let mut file = File::open(path)?;
     let mut position = 0;
     let mut state = None;
     if let Some(old) = previous {
-        if old.position < len && old.guard == guard(&mut file, old.position)? {
+        if old.position > 0 && old.position < len && old.guard == guard(&mut file, old.position)? {
             position = old.position;
             state = Some(old.state);
         }
@@ -220,8 +280,11 @@ fn read_changes(
         }
         position += n as u64;
         if let Some(meta) = state.as_mut() {
-            if let Some(event) = meta.event(&line, position).filter(|e| e.time >= cutoff) {
-                events.push(event);
+            // 跨过保留期边界的轮次仍可能在选区内产生消耗，先保留上下文。
+            if let Some(entry) = meta.entry(&line, position) {
+                if !matches!(&entry, LogEntry::Activity(event) if event.time<cutoff) {
+                    events.push(entry);
+                }
             }
         } else {
             let header = LogState::header(&line).ok_or(io::ErrorKind::InvalidData)?;

@@ -1,3 +1,6 @@
+#[path = "usage/models.rs"]
+mod models;
+
 use limit_core::{
     quota::{parse_quota, ParsedQuota},
     store::Store,
@@ -300,9 +303,18 @@ fn compare_local_usage_with_raw_responses() {
     let mut from = i64::MAX;
     let mut to = i64::MIN;
     let mut seen = std::collections::HashSet::new();
+    let mut turns = std::collections::HashMap::new();
+    let mut events = Vec::new();
     for line in lines {
         let e: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let payload = &e["payload"];
+        if e["type"] == "turn_context" {
+            turns.insert(
+                payload["turn_id"].clone(),
+                (payload["model"].clone(), payload["effort"].clone()),
+            );
+            continue;
+        }
         if &payload["thread_id"] != thread {
             continue;
         }
@@ -319,10 +331,31 @@ fn compare_local_usage_with_raw_responses() {
         } else {
             continue;
         }
+        events.push((
+            payload["turn_id"].clone(),
+            payload["model"].clone(),
+            payload["usage"]["total_tokens"].as_i64(),
+        ));
         from = from.min(ms);
         to = to.max(ms);
     }
     assert!(total > 0);
+    // 独立按轮次连接完整样本，可覆盖先写响应、后写上下文的会话。
+    let mut expected = std::collections::HashMap::new();
+    for (turn, reported, usage) in events {
+        let (configured, effort) = turns.get(&turn).cloned().unwrap_or_default();
+        let model = if usage.is_some() && reported.is_string() {
+            reported
+        } else {
+            configured
+        };
+        let part = expected.entry((model, effort)).or_insert((0i64, 0i64));
+        if let Some(n) = usage {
+            part.1 += n;
+        } else {
+            part.0 += 1;
+        }
+    }
     // 样本可能通过 WSL 的共享目录读取，测试索引不在网络文件系统上创建 WAL。
     let store = Store::memory().unwrap();
     for _ in 0..2 {
@@ -342,6 +375,12 @@ fn compare_local_usage_with_raw_responses() {
             .find(|s| s.detail.id == thread.as_str().unwrap())
             .unwrap();
         assert_eq!((s.total - s.agent_tokens, s.messages), (total, count));
+        assert_eq!(s.breakdown.len(), expected.len());
+        for part in &s.breakdown {
+            let config = (json!(part.model), json!(part.effort));
+            assert_eq!(expected[&config], (part.messages, part.total));
+        }
+        println!("逐轮核对组合数 {}", expected.len());
         assert!(!report.incomplete);
         println!(
             "耗时 {:?}，样本消息 {}，直接消耗 {}，缺失提示 {}",

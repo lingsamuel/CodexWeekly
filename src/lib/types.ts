@@ -38,8 +38,17 @@ export interface SessionDetail {
   projectGroupKey: string | null;
   workingDirectory: string | null;
 }
+export interface UsageBreakdown {
+  model: string | null;
+  effort: string | null;
+  messages: number;
+  total: number;
+  agentTokens: number;
+  incomplete: boolean;
+}
 export interface UsageSession {
   detail: SessionDetail;
+  breakdown: UsageBreakdown[];
   incomplete?: boolean;
   createdMs: number | null;
   firstMs: number;

@@ -10,7 +10,7 @@ export const initialSnapshot: AppSnapshot = {
   sessions: null, sessionError: null, quota: null, status: 'connecting', error: null, locked: false, overlayVisible: true,
   activation: null, earlyWeeklyResetAt: null, codexShort: null, subscriptions: [],
   settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true,
-    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.24',
+    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.26',
 };
 const now = Math.floor(Date.now() / 1000);
 const demoSession = (id: string, title: string, project: string, completionId: string | null = null): SessionDetail =>
@@ -87,9 +87,18 @@ export async function getUsage(startMs: number, endMs: number, revision: number)
     const point = demoHistory[Math.floor((i + .5) * demoHistory.length / details.length)];
     const time = Math.round(point.recordedAt * 1000);
     const input = 3274 * (i + 1), output = 810 + i * 244;
+    const total = input + output, agentTokens = i * 702;
+    const model = i % 2 ? 'gpt-5.2-codex' : 'gpt-5.2';
+    const highMessages = i > 1 ? 1 : 0;
+    const highTokens = highMessages * 2300;
+    const breakdown = [
+      { model, effort: 'xhigh', messages: i - highMessages, total: total - agentTokens - highTokens, agentTokens: 0, incomplete: false },
+    ];
+    if (highMessages) breakdown.push({ model, effort: 'high', messages: highMessages, total: highTokens, agentTokens: 0, incomplete: false });
+    if (agentTokens) breakdown.push({ model: 'gpt-5-mini', effort: 'medium', messages: 0, total: agentTokens, agentTokens, incomplete: false });
     return {
       detail, createdMs: i % 2 ? time : time - 31 * 86400_000, firstMs: time, lastMs: time, messages: i,
-      total: input + output, input, cached: 1900 * (i + 1), output, reasoning: 360, agentTokens: i * 702,
+      total, input, cached: 1900 * (i + 1), output, reasoning: 360, agentTokens, breakdown,
     };
   }).filter(item => item.firstMs >= startMs && item.firstMs < endMs);
   const first = demoHistory.filter(point => point.recordedAt * 1000 <= startMs).at(-1);

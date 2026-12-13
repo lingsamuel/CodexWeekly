@@ -17,6 +17,8 @@ pub(super) struct LogState {
     last_ms: Option<i64>,
     has_responses: bool,
     previous: Option<i64>,
+    // 旧协议的消息和累计快照只有轮次边界，没有自己的 turn_id。
+    active_turn: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -32,7 +34,20 @@ pub(super) struct Tokens {
     pub reasoning_output_tokens: i64,
 }
 
+// 轮次配置与计量事件独立入库。配置可能晚于响应写入，也可能在上次分析时就已读到。
+pub(super) enum LogEntry {
+    Turn {
+        id: String,
+        time: i64,
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    Activity(Event),
+}
+
 pub(super) struct Event {
+    pub turn: Option<String>,
+    pub reported_model: Option<String>,
     pub key: String,
     pub time: i64,
     pub message: bool,
@@ -55,6 +70,12 @@ struct Payload<'a> {
     #[serde(rename = "type")]
     kind: Option<&'a str>,
     thread_id: Option<&'a str>,
+    #[serde(default)]
+    turn_id: Value,
+    #[serde(default)]
+    model: Value,
+    #[serde(default)]
+    effort: Value,
     response_id: Option<&'a str>,
     message_id: Option<&'a str>,
     usage: Option<Tokens>,
@@ -74,6 +95,14 @@ struct Item<'a> {
 struct Counts {
     total_token_usage: Option<Tokens>,
     last_token_usage: Option<Tokens>,
+}
+
+// 模型、档位等可选元数据独立读取，字段缺失或结构变化不应使整条用量失效。
+fn label(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn millis(time: &str) -> Option<i64> {
@@ -120,6 +149,7 @@ impl LogState {
             last_ms: None,
             has_responses: false,
             previous: None,
+            active_turn: None,
         })
     }
 
@@ -131,24 +161,26 @@ impl LogState {
     }
 
     /// 只对缺失记录附近的区间提示不完整，避免一次坏行污染其他日期的统计。
-    pub fn event(&mut self, line: &[u8], position: u64) -> Option<Event> {
+    pub fn entry(&mut self, line: &[u8], position: u64) -> Option<LogEntry> {
         match self.parse_event(line, position) {
             Ok(event) => event,
             Err(()) => {
                 let time = self.last_ms.or(self.created)?;
-                Some(Event {
+                Some(LogEntry::Activity(Event {
+                    turn: None,
+                    reported_model: None,
                     key: format!("gap:{time}"),
                     time,
                     message: false,
                     missing: true,
                     usage: Tokens::default(),
-                })
+                }))
             }
         }
     }
 
     /// 新协议每次响应还会发出累计快照，两种记录不可叠加。
-    fn parse_event(&mut self, line: &[u8], position: u64) -> Result<Option<Event>, ()> {
+    fn parse_event(&mut self, line: &[u8], position: u64) -> Result<Option<LogEntry>, ()> {
         let row: Record = serde_json::from_slice(line).map_err(|_| {
             // 字段损坏但外层时间可读时，仍能把缺失提示限定在对应时间段。
             if let Ok(value) = serde_json::from_slice::<Value>(line) {
@@ -159,14 +191,27 @@ impl LogState {
         })?;
         let p = row.payload;
         let is_response = row.kind == "token_usage_record";
-        if row.kind != "event_msg" && !is_response
-            || p.thread_id.is_some_and(|id| id != self.thread)
+        if !matches!(
+            row.kind,
+            "turn_context" | "event_msg" | "token_usage_record"
+        ) || p.thread_id.is_some_and(|id| id != self.thread)
         {
             return Ok(None);
         }
         let time = millis(row.timestamp).ok_or(())?;
         if self.forked && self.created.is_some_and(|created| time < created) {
             return Ok(None);
+        }
+        if row.kind == "turn_context" {
+            let Some(id) = label(p.turn_id.as_str()) else {
+                return Ok(None);
+            };
+            return Ok(Some(LogEntry::Turn {
+                id,
+                time,
+                model: label(p.model.as_str()),
+                effort: label(p.effort.as_str()),
+            }));
         }
         self.last_ms = Some(time);
         let (key, usage) = if is_response {
@@ -177,6 +222,18 @@ impl LogState {
             )
         } else {
             match p.kind {
+                Some("task_started") => {
+                    self.active_turn = label(p.turn_id.as_str());
+                    return Ok(None);
+                }
+                Some("task_complete" | "turn_aborted") => {
+                    if p.turn_id.as_str().is_none()
+                        || p.turn_id.as_str() == self.active_turn.as_deref()
+                    {
+                        self.active_turn = None;
+                    }
+                    return Ok(None);
+                }
                 Some("item_completed") if self.parent.is_none() => {
                     let item = p.item.ok_or(())?;
                     if item.kind != Some("UserMessage") {
@@ -211,12 +268,24 @@ impl LogState {
         if usage.as_ref().is_some_and(|usage| usage.total_tokens <= 0) {
             return Ok(None);
         }
-        Ok(Some(Event {
+        let turn = match p.kind {
+            Some("user_message" | "token_count") => {
+                p.turn_id.as_str().or(self.active_turn.as_deref())
+            }
+            _ => p.turn_id.as_str(),
+        };
+        Ok(Some(LogEntry::Activity(Event {
+            turn: label(turn),
+            reported_model: if is_response {
+                label(p.model.as_str())
+            } else {
+                None
+            },
             key,
             time,
             message: usage.is_none(),
             missing: false,
             usage: usage.unwrap_or_default(),
-        }))
+        })))
     }
 }
