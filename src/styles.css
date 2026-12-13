@@ -110,12 +110,16 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -1.2px; line-height: 1.3
 .range-control button { border: 0; background: transparent; min-width: 48px; border-radius: 4px; font-size: 10px; padding: 4px 9px; color: #95a18d; }
 .range-control button[aria-pressed="true"] { background: #fffefa; color: #527d60; box-shadow: 0 1px 4px #24432a10; }
 .range-control button:hover { color: #3d7658; }
-.chart-wrap { position: relative; margin-top: 14px; }
-.history-chart { display: block; width: 100%; overflow: visible; }
+.chart-wrap { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 14px; }
+.history-chart, .chart-detail { grid-area: 1 / 1; }
+.history-chart { display: block; width: 100%; min-height: 120px; overflow: visible; }
 .chart-hint { margin: 3px 0 0; color: #8a9b81; font-size: 10px; text-align: center; }
 .chart-axis { font-size: 9px; fill: #a1aa98; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
-.chart-tooltip { pointer-events: none; position: absolute; top: 3px; transform: translateX(-50%); display: none; background: #fffefa; border: 1px solid #dce8d7; box-shadow: 0 3px 12px #2c54311a; border-radius: 6px; padding: 6px 10px; min-width: 99px; z-index: 2; }
-.chart-tooltip.is-visible { display: flex; flex-direction: column; gap: 1px; }
+/* 与 SVG 的 viewBox 等比居中，矮窗口两侧的留白和下方的单次采样提示都不参与定位。 */
+.chart-detail { position: relative; place-self: center; width: 100%; pointer-events: none; container-type: size; }
+.chart-tooltip { position: absolute; transform: translate(-50%, calc(-100% - 12px)); display: flex; flex-direction: column; gap: 1px; background: #fffefa; border: 1px solid #dce8d7; box-shadow: 0 3px 12px #2c54311a; border-radius: 6px; padding: 6px 10px; z-index: 2; }
+.chart-tooltip.is-below { transform: translate(-50%, 12px); }
+@container (height < 140px) { .chart-tooltip { padding-block: 3px; line-height: 1.3; } }
 .chart-tooltip span { color: #9aa68f; font-size: 9px; }
 .chart-tooltip strong { color: #4d8061; font-weight: 600; font-size: 11px; }
 .chart-empty { min-height: 176px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #8a9b81; text-align: center; padding: 20px 14px; gap: 8px; }
@@ -246,7 +250,8 @@ html[data-view="overlay"] #root { width: 100%; height: 100%; }
   .quota-ring--dashboard .ring-eyebrow { font-size: 6px; letter-spacing: 1.2px; }
   .quota-ring--dashboard .ring-caption { font-size: 6.5px; }
   .trend-panel { margin-top: 13px; padding-top: 13px; }
-  .history-chart { height: 120px; }
+  .history-chart, .chart-detail { height: 120px; }
+  .chart-detail { width: auto; max-width: 100%; }
   .chart-wrap { margin-top: 8px; }
   .chart-empty { min-height: 120px; }
   .settings-panel { margin-top: 13px; padding-top: 10px; padding-bottom: 10px; }

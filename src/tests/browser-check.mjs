@@ -680,7 +680,7 @@ try {
     const offsets = [[0, 65, 'a'], [180, 65, 'a'], [240, 65, 'b'], [300, 65, 'b'], [360, 64, 'c'], [420, 64, 'd'], [540, 64, 'd'], [600, 64, 'e'], [780, 64, 'e'], [840, 64, 'f'], [960, 64, 'f'], [1200, 62, 'f'], [1440, 61, 'f'], [1500, 60, 'f'], [1560, 60, 'g'], [1740, 60, 'g']];
     const points = historyFixture ?? offsets.map(([offset, remainingPercent, segment]) => ({ recordedAt: now - 1740 + offset, remainingPercent, segment, resetsAt: now + 86400, windowMinutes: 10080 }));
     drawHistory('gap-fixture', points);
-    drawHistory('flat-fixture', [[86400, 80], [3600, 80], [3540, 20], [60, 20]].map(([ago, remainingPercent], index) =>
+    drawHistory('flat-fixture', [[86400, 100], [3600, 100], [3540, 20], [60, 20]].map(([ago, remainingPercent], index) =>
       ({ recordedAt: now - ago, remainingPercent, clipped: index === 0, segment: 'a', resetsAt: null, windowMinutes: 10080 })));
     drawHistory('usage-fixture', [[8, 90], [2.5, 89], [0, 89]].map(([ago, remainingPercent]) =>
       ({ recordedAt: now - ago * 3600, remainingPercent, segment: 'a', resetsAt: null, windowMinutes: 10080 })));
@@ -697,6 +697,18 @@ try {
   assert.deepEqual(continuousCheck, { moves: 1, cubic: true, solid: true });
   await page.locator('#gap-fixture').screenshot({ path: path.join(output, 'history-continuous.png') });
 
+  // 按实际渲染位置检查，避免提示框盖住选中点及其附近的水平线。
+  async function checkChartTooltip(chart) {
+    const bounds = await chart.boundingBox();
+    const marker = await chart.locator('g circle').boundingBox();
+    const box = await chart.locator('..').locator('.chart-tooltip').boundingBox();
+    assert.ok(box.y + box.height < marker.y || box.y > marker.y + marker.height, '提示框须避开选中余量所在的高度');
+    const cursorX = marker.x + marker.width / 2;
+    assert.ok(box.x <= cursorX && cursorX <= box.x + box.width, '提示框须对准游标');
+    assert.ok(box.x >= bounds.x && box.x + box.width <= bounds.x + bounds.width
+      && box.y >= bounds.y && box.y + box.height <= bounds.y + bounds.height, '提示框须完整留在图内');
+  }
+
   // 长平台从范围左端延伸到最后一次确认。绘图裁切点不应被当成一次同步。
   const flat = page.locator('#flat-fixture .history-chart');
   await flat.waitFor();
@@ -704,15 +716,19 @@ try {
     [0, 400, 800].map(distance => path.getPointAtLength(distance).y));
   assert.ok(level.every(y => Math.abs(y - level[0]) < 0.01));
   await flat.press('Home');
-  const selected = flat.locator('circle[fill="#459b7a"]');
+  const selected = flat.locator('g circle');
   assert.ok(Number(await selected.getAttribute('cx')) > 800, 'Home 跳到首个真实采样');
+  await checkChartTooltip(flat);
   const flatTime = page.locator('#flat-fixture .chart-tooltip span');
   await flat.hover({ position: { x: 120, y: 30 } });
   const earlyTime = await flatTime.textContent();
   assert.ok(Number(await selected.getAttribute('cx')) < 150, '跨过左边界的水平段也能悬停');
   await flat.hover({ position: { x: 480, y: 30 } });
   assert.notEqual(await flatTime.textContent(), earlyTime);
-  assert.match(await page.locator('#flat-fixture .chart-tooltip').textContent(), /剩余 80%/);
+  assert.match(await page.locator('#flat-fixture .chart-tooltip').textContent(), /剩余 100%/);
+  await checkChartTooltip(flat);
+  await flat.press('End');
+  await checkChartTooltip(flat);
 
   // 矮窗口的 SVG 有水平留白。按曲线的实际跨度在 01:00～09:00 内移动鼠标。
   await page.setViewportSize({ width: 1040, height: 620 });
@@ -724,12 +740,14 @@ try {
   // 鼠标移动返回时，React 可能还没把这次悬停的读数绘制出来。
   await hoverHour(6.1);
   await tooltip.filter({ hasText: /06:0\d剩余 90%/ }).waitFor();
+  await checkChartTooltip(usage);
   await hoverHour(6.6);
   await tooltip.filter({ hasText: /06:3\d剩余 89%/ }).waitFor();
   await usage.press('ArrowLeft');
   assert.match(await tooltip.textContent(), /06:30剩余 89%/);
   await usage.press('ArrowRight');
   assert.match(await tooltip.textContent(), /09:00剩余 89%/);
+  await checkChartTooltip(usage);
   await usage.press('Escape');
   assert.ok(await tooltip.isHidden());
 

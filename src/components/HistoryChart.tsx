@@ -12,6 +12,8 @@ const left = 40;
 const right = 12;
 const top = 12;
 const bottom = 30;
+const tooltipWidth = 100;
+
 export function HistoryChart({ points, hours, loading }: { points: HistoryPoint[]; hours: number; loading: boolean }) {
   const id = useId().replaceAll(':', '');
   const validPoints = useMemo(() => orderedHistory(points), [points]);
@@ -41,6 +43,7 @@ export function HistoryChart({ points, hours, loading }: { points: HistoryPoint[
   const time = cursorTime === null ? null : Math.max(validPoints[0].recordedAt, Math.min(cursorTime, validPoints.at(-1)!.recordedAt));
   const selected = time === null ? null : validPoints[historyIndexAt(validPoints, time)];
   const cursorX = time === null ? width / 2 : x(time);
+  const cursorY = selected ? y(selected.remainingPercent) : height / 2;
   function followPointer(event: PointerEvent<SVGSVGElement>) {
     // 矮窗口下 SVG 会在两侧留白，按实际视图变换还原横坐标。
     const matrix = event.currentTarget.getScreenCTM();
@@ -75,11 +78,18 @@ export function HistoryChart({ points, hours, loading }: { points: HistoryPoint[
         const time = start + (end - start) * index / 4;
         return <text key={index} className="chart-axis" x={x(time)} y={height - 6} textAnchor={index === 0 ? 'start' : index === 4 ? 'end' : 'middle'}>{timeLabel(time)}</text>;
       })}
-      {selected && <g><line x1={cursorX} x2={cursorX} y1={top} y2={y(0)} stroke="#8cb6a1" /><circle cx={cursorX} cy={y(selected.remainingPercent)} r="5" fill="#459b7a" stroke="white" strokeWidth="2" /></g>}
+      {selected && <g><line x1={cursorX} x2={cursorX} y1={top} y2={y(0)} stroke="#8cb6a1" /><circle cx={cursorX} cy={cursorY} r="5" fill="#459b7a" stroke="white" strokeWidth="2" /></g>}
     </svg>
     {validPoints.length === 1 && <p className="chart-hint" role="status">已有 1 次采样，下一次成功同步后会绘制连续曲线。</p>}
-    <div id={`${id}-detail`} role="status" aria-live="polite" className={`chart-tooltip ${selected ? 'is-visible' : ''}`} style={{ left: `${Math.max(17, Math.min(83, cursorX / width * 100))}%` }}>
-      {selected && <><span>{dateTime(time, true)}</span><strong>剩余 {percent(selected.remainingPercent)}%</strong></>}
+    <div id={`${id}-detail`} role="status" aria-live="polite" className="chart-detail" style={{ aspectRatio: `${width} / ${height}` }}>
+      {selected && <div className={`chart-tooltip${cursorY < height / 2 ? ' is-below' : ''}`}
+        style={{
+          width: tooltipWidth,
+          left: `clamp(${tooltipWidth / 2}px, ${cursorX / width * 100}%, 100% - ${tooltipWidth / 2}px)`,
+          top: `${cursorY / height * 100}%`,
+        }}>
+        <span>{dateTime(time, true)}</span><strong>剩余 {percent(selected.remainingPercent)}%</strong>
+      </div>}
     </div>
   </div>;
 }
