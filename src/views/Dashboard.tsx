@@ -1,25 +1,15 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { demoMode, desktopMode, getHistory, listDistros, openExternal, refresh, setLocked, setOverlayVisible, updateSettings } from '../lib/api';
+import { demoMode, desktopMode, listDistros, openExternal, refresh, setLocked, setOverlayVisible, updateSettings } from '../lib/api';
 import { resetTypeLabel, scheduledTimeLabel } from '../lib/codexResets';
 import { dateTime, errorMessage, resetLabel } from '../lib/format';
-import type { HistoryPoint, Settings } from '../lib/types';
+import type { Settings } from '../lib/types';
 import { codexResetsPollMinutes, useCodexResets } from '../lib/useCodexResets';
 import { useSnapshot } from '../lib/useSnapshot';
 import { displayedQuotas, providerNames, quotaReadout, quotaStatus } from '../lib/subscriptions';
 import { Icon } from '../components/Icon';
 import { QuotaRing } from '../components/QuotaRing';
-import { HistoryChart } from '../components/HistoryChart';
-
-interface HistoryResult {
-  sourceRevision: number;
-  revision: number;
-  hours: number;
-  points: HistoryPoint[];
-  error?: string;
-}
-
-const emptyHistory: HistoryPoint[] = [];
+import { HistoryPanel } from '../components/HistoryPanel';
 
 export function Dashboard() {
   const snapshot = useSnapshot();
@@ -28,9 +18,6 @@ export function Dashboard() {
   const resetSourceUrl = scheduled?.sourceUrl ?? null;
   const resetState = resets.fetchedAt === null ? (resets.failed ? '暂时不可用' : '读取中')
     : confirmedAt !== null ? '本账号已重置' : scheduled ? '已安排' : '未安排';
-  const [hours, setHours] = useState(24);
-  const [historyResult, setHistoryResult] = useState<HistoryResult | null>(null);
-  const [historyPending, setHistoryPending] = useState(false);
   const [distros, setDistros] = useState<string[]>([]);
   const [settings, setSettings] = useState<Settings>(snapshot.settings);
   const [busy, setBusy] = useState<string | null>(null);
@@ -54,18 +41,6 @@ export function Dashboard() {
     : activation?.state === 'unavailable' ? `暂时无法启动周额度窗口。${activation.detail}`
     : null;
   const statusLabel = snapshot.status === 'online' ? '连接正常' : snapshot.status === 'connecting' ? '正在连接' : '连接已断开';
-  const revision = snapshot.historyRevision;
-  const sourceRevision = snapshot.sourceRevision;
-  const recordedAt = snapshot.quota?.recordedAt;
-  const remainingPercent = snapshot.quota?.remainingPercent;
-  const resetsAt = snapshot.quota?.resetsAt;
-  // 响应携带发出请求时的历史序号，渲染阶段就撤下其他来源或账号的曲线。
-  const currentHistory = historyResult?.sourceRevision === sourceRevision && historyResult.revision === revision && historyResult.hours === hours ? historyResult : null;
-  const history = currentHistory?.points ?? emptyHistory;
-  const historyLoading = available && (recordedAt === undefined
-    ? snapshot.status === 'connecting'
-    : historyPending || !currentHistory);
-  const historyError = historyLoading ? null : currentHistory?.error;
   const connectingHint = snapshot.settings.source === 'windows'
     ? '请确认 Windows 本机 Codex 已登录，再点击“立即刷新”。'
     : '请确认所选 WSL 发行版可启动，且其中的 Codex 已登录，再点击“立即刷新”。';
@@ -73,18 +48,6 @@ export function Dashboard() {
   useEffect(() => { setSettings(snapshot.settings); }, [snapshot.settings.source, snapshot.settings.distro,
     snapshot.settings.pollIntervalSecs, snapshot.settings.autoStartWeeklyWindow,
     snapshot.settings.antigravityEnabled, snapshot.settings.antigravityPool, snapshot.settings.grokEnabled]);
-  useEffect(() => {
-    if (!available || recordedAt === undefined) { setHistoryPending(false); return; }
-    let active = true;
-    setHistoryPending(true);
-    void getHistory(hours, revision).then(points => {
-      if (active) setHistoryResult({ sourceRevision, revision, hours, points });
-    }).catch(error => {
-      // 仅保留同一来源、账号和范围上次成功读取的点，避免短暂失败卸载已选中的曲线。
-      if (active) setHistoryResult({ sourceRevision, revision, hours, points: history, error: errorMessage(error) });
-    }).finally(() => { if (active) setHistoryPending(false); });
-    return () => { active = false; };
-  }, [hours, revision, sourceRevision, recordedAt, remainingPercent, resetsAt, available]);
   useEffect(() => {
     if (!available) return;
     let active = true;
@@ -157,14 +120,7 @@ export function Dashboard() {
       </footer>
     </section>
 
-    <section className="panel trend-panel" aria-label="额度变化趋势">
-      <div className="panel-heading"><div className="section-title"><h2>额度趋势</h2><span className="legend"><span />剩余额度</span>{historyLoading && history.length > 0 && <span className="loading-label" role="status">更新中</span>}</div><div className="range-control" role="group" aria-label="历史时间范围">{[{ hours: 24, label: '24 小时' }, { hours: 168, label: '7 天' }, { hours: 720, label: '30 天' }].map(range => <button key={range.hours} aria-pressed={hours === range.hours} onClick={() => setHours(range.hours)}>{range.label}</button>)}</div></div>
-      {historyError && history.length === 0
-        ? <div className="chart-empty" role="alert"><Icon name="info" size={24} /><strong>历史记录暂时不可用</strong><p>{historyError}</p></div>
-        : <HistoryChart key={`${sourceRevision}:${revision}:${hours}`} points={history} hours={hours} revision={revision} loading={historyLoading} />}
-      {historyError && history.length > 0 && <div className="alert" role="alert"><Icon name="info" /><p>额度趋势更新失败，保留上次读数。{historyError}</p></div>}
-      <div className="chart-footer"><span><span className="tiny-dot" />{demoMode ? '演示数据 · 平滑趋势曲线' : '真实采样 · 平滑趋势曲线'}</span><span>{history.length > 0 && '拖选查看用量 · '}本地时间</span></div>
-    </section>
+    <HistoryPanel key={`${snapshot.sourceRevision}:${snapshot.historyRevision}`} snapshot={snapshot} />
 
     {subscriptions.length > 0 && <section className="panel subscriptions-panel" aria-labelledby="subscriptions-title">
       <h2 id="subscriptions-title">其他订阅额度</h2>

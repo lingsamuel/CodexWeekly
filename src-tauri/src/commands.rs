@@ -1,7 +1,7 @@
 use crate::{
     overlay_input::HitRegion,
     source,
-    state::{broadcast, now, AppSnapshot, AppState},
+    state::{broadcast, history_cutoff, now, AppSnapshot, AppState},
     windows,
 };
 use limit_core::{settings::Settings, store::HistoryPoint};
@@ -12,15 +12,14 @@ pub fn get_snapshot(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
     state.snapshot()
 }
 
+/// 窗口按 Unix 秒传入，读取和绘制使用同一时间基准，历史窗口不会随刷新滑动。
 #[tauri::command]
 pub fn get_history(
-    hours: u32,
+    start: i64,
+    end: i64,
     revision: u64,
     state: State<'_, AppState>,
 ) -> Result<Vec<HistoryPoint>, String> {
-    if ![24, 168, 720].contains(&hours) {
-        return Err("请选择 24 小时、7 天或 30 天。".into());
-    }
     let data = state.lock()?;
     if data.history_revision != revision {
         return Ok(Vec::new());
@@ -28,9 +27,12 @@ pub fn get_history(
     let Some(quota) = &data.quota else {
         return Ok(Vec::new());
     };
-    let end = now();
     data.store
-        .history(&quota.account_key, end - i64::from(hours) * 3600, end)
+        .history(
+            &quota.account_key,
+            start.max(history_cutoff()),
+            end.min(now()),
+        )
         .map_err(|_| "无法读取本地历史，请检查应用数据目录。".into())
 }
 

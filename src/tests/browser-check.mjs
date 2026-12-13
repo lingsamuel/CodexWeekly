@@ -457,6 +457,7 @@ async function verifySessionDetails(browser) {
   const saved = await page.evaluate(() => window.__sessionFixture.calls.find(call => call.command === 'update_settings'));
   assert.equal(saved.args.settings.source, 'windows', '没有 WSL 发行版时也可以保存 Windows 本机来源');
   assert.equal(saved.args.settings.autoStartWeeklyWindow, false);
+  await verifyHistoryWindow(page, quota, publish, waitHistory, completeHistory);
 
   const resetPanel = page.getByRole('region', { name: '社区追踪的额外重置' });
   await resetPanel.getByText('等待生效', { exact: true }).waitFor();
@@ -472,6 +473,155 @@ async function verifySessionDetails(browser) {
 
 const groupValues = row => row.locator('.usage-title > *, :scope > :not(.usage-title)').allTextContents();
 
+// 使用网格线的实际跨度定位，保留按下状态，以便在松手前测试预览、刷新与取消。
+async function dragChart(page, chart, from, to) {
+  await chart.scrollIntoViewIfNeeded();
+  const plot = await chart.locator('line').first().boundingBox();
+  const move = fraction => page.mouse.move(plot.x + plot.width * fraction, plot.y + 40);
+  await move(from);
+  await page.mouse.down();
+  await move(to);
+}
+
+async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHistory) {
+  const panel = page.locator('.trend-panel');
+  const chart = panel.locator('.history-chart');
+  const left = panel.getByRole('slider', { name: '调整窗口起点' });
+  const middle = panel.getByRole('slider', { name: '平移时间窗口' });
+  const right = panel.getByRole('slider', { name: '调整窗口终点' });
+  const usage = panel.getByRole('region', { name: '选区用量' });
+  const calls = command => page.evaluate(command =>
+    window.__sessionFixture.calls.filter(call => call.command === command).map(call => call.args), command);
+  const usageCount = (await calls('get_usage')).length;
+  let historyCount = (await calls('get_history')).length;
+  const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
+  const day = 86400;
+  const ago = days => now - days * day;
+
+  async function loadWindow(start, end, empty = false) {
+    await waitHistory(3);
+    const history = await calls('get_history');
+    assert.equal(history.length, ++historyCount, '每次提交时间窗口只读一次历史');
+    assert.deepEqual([history.at(-1).start, history.at(-1).end], [start, end], '读取指定的绝对时段');
+    // 只在窗口中段提供采样，主图拖选仍应覆盖两侧没有读数的区域。
+    await completeHistory(3, empty ? [] : [.25, .75].map(fraction =>
+      ({ ...quota, segment: 'test', recordedAt: start + fraction * (end - start) })));
+    if (empty) await panel.locator('.chart-empty').filter({ hasText: /没有记录/ }).waitFor();
+    else await chart.waitFor();
+  }
+
+  async function dragTimeline(handle, days) {
+    await handle.scrollIntoViewIfNeeded();
+    const { x, y, width, height } = await handle.boundingBox();
+    const track = await panel.locator('.timeline-track').boundingBox();
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + width / 2 + days * track.width / 90, y + height / 2, { steps: 4 });
+  }
+
+  async function checkPreview(start, end) {
+    await page.waitForFunction(([start, end]) => {
+      const times = document.querySelectorAll('.history-timeline time');
+      return Date.parse(times[0].dateTime) === start * 1000 && Date.parse(times[1].dateTime) === end * 1000;
+    }, [start, end], { polling: 50, timeout: 2000 });
+    assert.equal((await calls('get_history')).length, historyCount, '拖动预览和取消不读取历史');
+  }
+
+  await panel.getByRole('button', { name: '3 天' }).click();
+  await loadWindow(ago(3), now);
+  await dragTimeline(middle, -5);
+  await checkPreview(ago(8), ago(5));
+  await page.mouse.up();
+  await loadWindow(ago(8), ago(5));
+  assert.equal((await calls('get_usage')).length, usageCount, '平移时间窗口不扫描会话日志');
+
+  // 从绘图区左侧留白拖到右侧留白，避免像素取整影响两端的毫秒值。
+  await dragChart(page, chart, -.01, 1.01);
+  await page.mouse.up();
+  await usage.waitFor();
+  const selection = (await calls('get_usage')).at(-1);
+  assert.deepEqual([selection.startMs, selection.endMs], [ago(8) * 1000, ago(5) * 1000], '拖选使用历史窗口的时间轴');
+  await dragTimeline(left, -1);
+  await page.mouse.up();
+  await loadWindow(ago(9), ago(5));
+  await usage.waitFor({ state: 'detached' });
+  await dragTimeline(right, 1);
+  await page.mouse.up();
+  await loadWindow(ago(9), ago(4));
+
+  await dragTimeline(middle, -2);
+  await checkPreview(ago(11), ago(6));
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await checkPreview(ago(9), ago(4));
+  await middle.press('Shift+ArrowLeft');
+  await loadWindow(ago(10), ago(5));
+  await middle.press('ArrowRight');
+  await loadWindow(ago(10) + 3600, ago(5) + 3600);
+
+  await page.clock.fastForward(60_000);
+  await publish({ quota: { ...quota, recordedAt: now + 60 } });
+  await loadWindow(ago(10) + 3600, ago(5) + 3600);
+  await panel.getByRole('button', { name: '回到最新' }).click();
+  await loadWindow(ago(5) + 60, now + 60);
+  await page.clock.fastForward(60_000);
+  await publish({ quota: { ...quota, recordedAt: now + 120 } });
+  const latest = now + 120;
+  await loadWindow(latest - 5 * day, latest);
+
+  await page.setViewportSize({ width: 360, height: 660 });
+  await left.press('End');
+  await loadWindow(latest - 3600, latest);
+  await middle.press('Home');
+  await loadWindow(latest - 90 * day, latest - 90 * day + 3600, true);
+  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), '窄屏空白时段的时间轴不横向溢出');
+  await dragTimeline(middle, 5);
+  await page.mouse.up();
+  await loadWindow(latest - 85 * day, latest - 85 * day + 3600);
+  await middle.press('End');
+  await loadWindow(latest - 3600, latest);
+
+  // 刷新失败时，旧读数仍应使用原横轴。只缓存点会把它们画到视图之外。
+  const previousPlot = await chart.locator('.history-line').boundingBox();
+  await page.clock.fastForward(3600_000);
+  await publish({ quota: { ...quota, recordedAt: latest + 3600 } });
+  await waitHistory(3);
+  historyCount++;
+  await completeHistory(3, '同步时读取失败');
+  await panel.getByRole('alert').filter({ hasText: '同步时读取失败' }).waitFor();
+  await checkPreview(latest - 3600, latest);
+  const retainedPlot = await chart.locator('.history-line').boundingBox();
+  assert.equal(retainedPlot.x, previousPlot.x);
+  assert.equal(retainedPlot.width, previousPlot.width);
+  const recovered = latest + 3660;
+  await page.clock.fastForward(60_000);
+  await publish({ quota: { ...quota, recordedAt: recovered } });
+  await loadWindow(recovered - 3600, recovered);
+
+  await page.setViewportSize({ width: 1040, height: 760 });
+  await panel.evaluate(el => { el.style.zoom = '1.25'; });
+  await dragTimeline(middle, -5);
+  await page.mouse.up();
+  await loadWindow(recovered - 5 * day - 3600, recovered - 5 * day);
+  // 刷新之后最新端比整天多出 61 秒，拖到最右应越过整天吸附，重新跟随。
+  await page.clock.fastForward(61_000);
+  const advanced = recovered + 61;
+  await publish({ quota: { ...quota, recordedAt: advanced } });
+  await loadWindow(recovered - 5 * day - 3600, recovered - 5 * day);
+  await dragTimeline(right, 5 + 61 / day);
+  await page.mouse.up();
+  await loadWindow(advanced - 5 * day - 3600, advanced);
+  assert.ok(await panel.getByRole('button', { name: '回到最新' }).isDisabled());
+  await panel.evaluate(el => { el.style.removeProperty('zoom'); });
+  assert.equal((await calls('get_usage')).length, usageCount + 1, '只有主图拖选会读取用量');
+  await dragChart(page, chart, .5, 1.01);
+  await page.mouse.up();
+  await usage.waitFor();
+  assert.equal((await calls('get_usage')).at(-1).endMs, await page.evaluate(() => Date.now()),
+    '重新跟随最新后，选到最右端应包含当前秒内已发生的活动');
+  await page.keyboard.press('Escape');
+}
+
 async function verifyUsageSelection(page, chart, working, quota, publish, waitHistory, completeHistory) {
   const usage = page.getByRole('region', { name: '选区用量' });
   const requests = () => page.evaluate(() => window.__sessionFixture.usageRequests.map(item => item.args));
@@ -480,14 +630,7 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
     if (typeof result === 'string') request.reject(result);
     else request.resolve(result);
   }, [index, result]);
-  async function drag(from, to) {
-    await chart.scrollIntoViewIfNeeded();
-    const plot = await chart.locator('line').first().boundingBox();
-    const move = fraction => page.mouse.move(plot.x + plot.width * fraction, plot.y + 40);
-    await move(from);
-    await page.mouse.down();
-    await move(to);
-  }
+  const drag = (from, to) => dragChart(page, chart, from, to);
   await page.setViewportSize({ width: 1040, height: 620 });
   await drag(.4, .4);
   await page.mouse.up();
@@ -910,7 +1053,7 @@ try {
       container.id = id;
       container.style.cssText = 'padding:30px;background:#fffefa;width:1040px';
       document.body.append(container);
-      createRoot(container).render(React.createElement(HistoryChart, { points, hours: 24, revision: 0, loading: false }));
+      createRoot(container).render(React.createElement(HistoryChart, { points, hours: 24, until: now, loading: false, selection: null }));
     }
     const now = Math.floor(Date.now() / 1000);
     const offsets = [[0, 65, 'a'], [180, 65, 'a'], [240, 65, 'b'], [300, 65, 'b'], [360, 64, 'c'], [420, 64, 'd'], [540, 64, 'd'], [600, 64, 'e'], [780, 64, 'e'], [840, 64, 'f'], [960, 64, 'f'], [1200, 62, 'f'], [1440, 61, 'f'], [1500, 60, 'f'], [1560, 60, 'g'], [1740, 60, 'g']];

@@ -1,8 +1,34 @@
 import type { HistoryPoint } from './types.ts';
 
-/** 选择器限定查询范围；记录不足时展开真实采样跨度，避免短线被末端圆点遮住。 */
-export function historyDomain(points: HistoryPoint[], hours: number, now: number): { start: number; end: number } {
-  if (points.length === 0) return { start: now - hours * 3600, end: now };
+export const historyHours = 90 * 24;
+export type WindowPart = 'start' | 'move' | 'end';
+
+/** 秒级查询范围。截止时间为空时跟随最新，历史窗口仅在超出保留期时向前移动。 */
+export function historyWindow(hours: number, until: number | null, now: number) {
+  const end = Math.min(now, Math.max(now - (historyHours - hours) * 3600, until ?? now));
+  return { start: end - hours * 3600, end };
+}
+
+/** 拖动和键盘共用边界规则，平移保持宽度，缩放固定另一端，最短一小时。 */
+export function adjustHistoryWindow(range: ReturnType<typeof historyWindow>, part: WindowPart, deltaHours: number, now: number) {
+  const { start, end } = range;
+  const hours = (end - start) / 3600;
+  if (part === 'move') return historyWindow(hours, end + deltaHours * 3600, now);
+  const left = part === 'start';
+  const first = now - historyHours * 3600;
+  const seconds = Math.max(1, hours + (left ? -deltaHours : deltaHours)) * 3600;
+  const limit = left ? end - first : now - start;
+  if (seconds >= limit) {
+    // 刷新后边界可能偏移几分钟。拉到尽头时贴齐边界，另一端随整小时宽度对齐。
+    const span = Math.round(limit / 3600) * 3600;
+    return left ? { start: first, end: first + span } : { start: now - span, end: now };
+  }
+  return left ? { start: end - seconds, end } : { start, end: start + seconds };
+}
+
+/** 首次浏览时展开真实采样跨度，手动选择后保持指定宽度。 */
+export function historyDomain(points: HistoryPoint[], hours: number, now: number, autoFit = true) {
+  if (!autoFit || points.length === 0) return historyWindow(hours, null, now);
   const first = points.reduce((time, point) => Math.min(time, point.recordedAt), Infinity);
   const end = points.reduce((time, point) => Math.max(time, point.recordedAt), now);
   return { start: Math.min(end - 120, Math.max(end - hours * 3600, first)), end };

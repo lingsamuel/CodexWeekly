@@ -10,7 +10,7 @@ export const initialSnapshot: AppSnapshot = {
   sessions: null, sessionError: null, quota: null, status: 'connecting', error: null, locked: false, overlayVisible: true,
   activation: null, earlyWeeklyResetAt: null, codexShort: null, subscriptions: [],
   settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true,
-    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.28',
+    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.29',
 };
 const now = Math.floor(Date.now() / 1000);
 const demoSession = (id: string, title: string, project: string, completionId: string | null = null): SessionDetail =>
@@ -63,16 +63,22 @@ export async function subscribeState(callback: (snapshot: AppSnapshot) => void):
   return listen<AppSnapshot>('state-changed', event => callback(event.payload));
 }
 let demoHistory: HistoryPoint[] = [];
-export async function getHistory(hours: number, revision: number): Promise<HistoryPoint[]> {
-  if (!demoMode) return command('get_history', { hours, revision });
-  // 演示数据仅在明确 ?demo=1 时生成，生产模式始终读取 SQLite。
-  const count = 96;
+/** 图表与本地数据库共用绝对秒数，切换窗口不改变同一时刻的历史读数。 */
+export async function getHistory(start: number, end: number, revision: number): Promise<HistoryPoint[]> {
+  if (!demoMode) return command('get_history', { start, end, revision });
+  // 演示曲线按固定的 15 分钟间隔生成，平移时相邻窗口有相同的重叠部分。
+  const step = 900;
+  const first = now + Math.ceil((start - now) / step) * step;
+  const count = Math.floor((end - first) / step) + 1;
   demoHistory = Array.from({ length: count }, (_, index) => {
-    const progress = index / (count - 1);
+    const recordedAt = first + index * step;
+    const week = 7 * 86400;
+    const reset = demoSnapshot.quota!.resetsAt!;
+    const resetsAt = reset + Math.ceil((recordedAt - reset + 1) / week) * week;
+    const days = (recordedAt - resetsAt + week) / 86400;
     return {
-      recordedAt: now - hours * 3600 * (1 - progress),
-      remainingPercent: Math.round((94 - 21 * progress + Math.sin(progress * 15) * (1 - progress) * 1.3) * 10) / 10,
-      resetsAt: demoSnapshot.quota!.resetsAt, windowMinutes: 10080, segment: 'demo-window',
+      recordedAt, remainingPercent: Math.round((100 - 6.75 * days + Math.sin(days * Math.PI * 2)) * 10) / 10,
+      resetsAt, windowMinutes: 10080, segment: String(resetsAt),
     };
   });
   return demoHistory;
@@ -101,9 +107,12 @@ export async function getUsage(startMs: number, endMs: number, revision: number)
       total, input, cached: 1900 * (i + 1), output, reasoning: 360, agentTokens, breakdown,
     };
   }).filter(item => item.firstMs >= startMs && item.firstMs < endMs);
-  const first = demoHistory.filter(point => point.recordedAt * 1000 <= startMs).at(-1);
-  const last = demoHistory.filter(point => point.recordedAt * 1000 < endMs).at(-1);
-  const quotaUsed = first && last && first !== last ? first.remainingPercent - last.remainingPercent : null;
+  let quotaUsed = null;
+  for (let i = 1; i < demoHistory.length; i++) {
+    const point = demoHistory[i], before = demoHistory[i - 1];
+    if (point.recordedAt * 1000 < startMs || point.recordedAt * 1000 >= endMs || point.segment !== before.segment) continue;
+    quotaUsed = (quotaUsed ?? 0) + before.remainingPercent - point.remainingPercent;
+  }
   const { source, distro } = demoSnapshot.settings;
   return {
     source: source === 'windows' ? 'Windows 本机' : `WSL · ${distro || 'Ubuntu'}`,

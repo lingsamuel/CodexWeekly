@@ -2,11 +2,10 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { area, curveMonotoneX, line } from 'd3-shape';
 import type { HistoryPoint } from '../lib/types';
-import { getUsage } from '../lib/api';
 import { historyDomain, historyIndexAt, orderedHistory } from '../lib/history';
-import { dateTime, errorMessage, percent } from '../lib/format';
+import { dateTime, percent } from '../lib/format';
 import { Icon } from './Icon';
-import { UsageAnalysis, UsageTimes } from './UsageAnalysis';
+import { UsageTimes } from './UsageAnalysis';
 import type { UsageSelection } from './UsageAnalysis';
 
 const width = 900;
@@ -30,14 +29,22 @@ function interval(anchorMs: number, cursorTime: number) {
   return { startMs: Math.min(anchorMs, cursorMs), endMs: Math.max(anchorMs, cursorMs) };
 }
 
-/** 仅在松手时查询选区。切换实例、账号或时间范围由 Dashboard 重建图表。 */
-export function HistoryChart({ points, hours, revision, loading }: { points: HistoryPoint[]; hours: number; revision: number; loading: boolean }) {
+/** 拖选期间冻结曲线，松手时才将绝对毫秒区间交给面板分析。 */
+export function HistoryChart({ points, hours, until, autoFit = true, following = true, loading, selection, onSelect }: {
+  points: HistoryPoint[];
+  hours: number;
+  until: number;
+  autoFit?: boolean;
+  following?: boolean;
+  loading: boolean;
+  selection: UsageSelection | null;
+  onSelect: (startMs: number, endMs: number) => void;
+}) {
   const id = useId().replaceAll(':', '');
   const [drag, setDrag] = useState<Drag | null>(null);
-  const [selection, setSelection] = useState<UsageSelection | null>(null);
   // 冻结拖动开始时的读数和时间轴，期间收到的采样在松手后才加入图表。
   const latest = useMemo(() => orderedHistory(points), [points]);
-  const domain = useMemo(() => historyDomain(latest, hours, Date.now() / 1000), [latest, hours]);
+  const domain = useMemo(() => historyDomain(latest, hours, until, autoFit), [latest, hours, until, autoFit]);
   const validPoints = drag?.points ?? latest;
   // 跨过范围起点的余量仍可供悬停查询，键盘和计数只用实际读数。
   const readings = useMemo(() => validPoints.filter(point => !point.clipped), [validPoints]);
@@ -54,25 +61,22 @@ export function HistoryChart({ points, hours, revision, loading }: { points: His
       fill: fill(validPoints) ?? '',
     };
   }, [validPoints, start, end]);
-  const timeLabel = (time: number) => end - start > 86400
-    ? new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' }).format(time * 1000)
-    : end - start <= 300
-      ? dateTime(time, false, 'second')
-      : dateTime(time);
+  const timeLabel = (time: number) => {
+    if (end - start >= 4 * 86400) return new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' }).format(time * 1000);
+    return dateTime(time, end - start > 86400, end - start <= 300 ? 'second' : 'minute');
+  };
   useEffect(() => {
-    if (!drag && !selection) return;
-    // 展开会话或切换分组后，焦点不一定仍在 SVG 上。
+    if (!drag) return;
     function escape(event: globalThis.KeyboardEvent) {
       if (event.key === 'Escape') {
         setDrag(null);
-        setSelection(null);
         setCursorTime(null);
       }
     }
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [drag, selection]);
-  if (validPoints.length === 0) return <div className="chart-empty" role="status"><div className="empty-icon"><Icon name="chart" size={24} /></div><strong>{loading ? '正在读取额度记录' : '从第一次同步开始，记录你的节奏'}</strong><p>{loading ? '稍等片刻，历史记录即将呈现。' : '这个时间范围还没有记录。成功同步后，真实额度变化会显示在这里。'}</p></div>;
+  }, [drag]);
+  if (validPoints.length === 0) return <div className="chart-empty" role="status"><div className="empty-icon"><Icon name="chart" size={24} /></div><strong>{loading ? '正在读取额度记录' : '这个时间范围还没有记录'}</strong><p>{loading ? '稍等片刻，历史记录即将呈现。' : '可拖动下方时间轴查看其他时段。'}</p></div>;
 
   // 游标在曲线首尾之间连续移动，余量只在新读数出现时改变。
   const time = cursorTime === null ? null : Math.max(validPoints[0].recordedAt, Math.min(cursorTime, validPoints.at(-1)!.recordedAt));
@@ -99,15 +103,6 @@ export function HistoryChart({ points, hours, revision, loading }: { points: His
     setDrag({ pointerId: event.pointerId, anchorMs: Math.round(time * 1000), domain, points: validPoints });
     setCursorTime(time);
   }
-  function query(startMs: number, endMs: number) {
-    const pending = { startMs, endMs };
-    setSelection(pending);
-    // 每次提交都有独立标识，即使重选完全相同的区间，旧结果也不能覆盖它。
-    void getUsage(startMs, endMs, revision).then(
-      result => setSelection(current => current === pending ? { ...pending, result } : current),
-      error => setSelection(current => current === pending ? { ...pending, error: errorMessage(error) } : current),
-    );
-  }
   function endDrag(event: PointerEvent<SVGSVGElement>) {
     if (drag?.pointerId !== event.pointerId) return;
     setDrag(null);
@@ -116,7 +111,7 @@ export function HistoryChart({ points, hours, revision, loading }: { points: His
     const range = interval(drag.anchorMs, time);
     if (!range) { setCursorTime(time); return; }
     setCursorTime(null);
-    query(range.startMs, range.endMs);
+    onSelect(range.startMs, range.endMs);
   }
   function cancelDrag(event: PointerEvent<SVGSVGElement>) {
     if (drag?.pointerId !== event.pointerId) return;
@@ -139,8 +134,9 @@ export function HistoryChart({ points, hours, revision, loading }: { points: His
       setCursorTime(readings[event.key === 'Home' ? 0 : readings.length - 1].recordedAt);
     }
   }
+  const period = following ? `最近 ${hours} 小时` : `${dateTime(start, true)} 至 ${dateTime(end, true)}`;
   return <div className="chart-wrap">
-    <svg className="history-chart" viewBox={`0 0 ${width} ${height}`} role="img" tabIndex={0} aria-label={`最近 ${hours} 小时的额度曲线，共 ${readings.length} 个读数。使用左右方向键逐点查看，拖选分析用量，按 Esc 清除。`} aria-describedby={`${id}-detail`}
+    <svg className="history-chart" viewBox={`0 0 ${width} ${height}`} role="img" tabIndex={0} aria-label={`${period}的额度曲线，共 ${readings.length} 个读数。使用左右方向键逐点查看，拖选分析用量，按 Esc 清除。`} aria-describedby={`${id}-detail`}
       onPointerDown={beginDrag} onPointerUp={endDrag}
       onPointerMove={event => { if (!drag || event.pointerId === drag.pointerId) setCursorTime(pointerTime(event) ?? null); }}
       onPointerLeave={() => { if (!drag) setCursorTime(null); }}
@@ -161,7 +157,7 @@ export function HistoryChart({ points, hours, revision, loading }: { points: His
       })}
       {selected && <g><line x1={cursorX} x2={cursorX} y1={top} y2={y(0)} stroke="#8cb6a1" /><circle cx={cursorX} cy={cursorY} r="5" fill="#459b7a" stroke="white" strokeWidth="2" /></g>}
     </svg>
-    {validPoints.length === 1 && <p className="chart-hint" role="status">已有 1 次采样，下一次成功同步后会绘制连续曲线。</p>}
+    {validPoints.length === 1 && <p className="chart-hint" role="status">这个时段只有 1 次采样，可扩大时间窗口查看其他读数。</p>}
     <div id={`${id}-detail`} role="status" aria-live="polite" className="chart-detail" style={{ aspectRatio: `${width} / ${height}` }}>
       {preview && <div className="chart-selection-time"><UsageTimes {...preview} /></div>}
       {selected && <div className={`chart-tooltip${cursorY < height / 2 ? ' is-below' : ''}`}
@@ -173,6 +169,5 @@ export function HistoryChart({ points, hours, revision, loading }: { points: His
         <span>{dateTime(time, true)}</span><strong>剩余 {percent(selected.remainingPercent)}%</strong>
       </div>}
     </div>
-    {selection && <UsageAnalysis selection={selection} onClear={() => setSelection(null)} onRetry={() => query(selection.startMs, selection.endMs)} />}
   </div>;
 }
