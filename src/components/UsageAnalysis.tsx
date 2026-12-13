@@ -1,8 +1,8 @@
 import { memo, useMemo, useState } from 'react';
 import { dateTime, percent } from '../lib/format';
-import { groupProjects, projectLabel, sessionTitle } from '../lib/sessionDetails';
+import { projectLabel, sessionTitle } from '../lib/sessionDetails';
 import type { UsageResult, UsageSession } from '../lib/types';
-import { byTokens, groupUsage, summarizeUsage, sumTokens, usageDimension } from '../lib/usage';
+import { byTokens, groupUsage, summarizeUsage, usageDimension } from '../lib/usage';
 import { Icon } from './Icon';
 
 export interface UsageSelection {
@@ -17,7 +17,7 @@ const tokens = (value: number | null) => value === null ? '—' : count(value);
 const rate = (value: number | null) => value === null ? '—' : `${percent(value)}%`;
 const views = [
   { id: 'session', label: '按会话', column: '会话 / 项目' },
-  { id: 'project', label: '按项目', column: '项目 / 会话' },
+  { id: 'project', label: '按项目', column: '项目' },
   { id: 'model', label: '按模型', column: '模型' },
   { id: 'effort', label: '按档位', column: '推理档位' },
   { id: 'combination', label: '模型 × 档位', column: '模型 × 档位' },
@@ -34,6 +34,15 @@ function tokenDisplay({ total, incomplete }: { total: number | null; incomplete?
   return { amount, note, format };
 }
 
+// 各层沿用同一账号范围的选区总量，展开后子项的份额才能与父行直接比较。
+function tokenShare(amount: number | null, total: number | null) {
+  const share = total && amount !== null ? amount / total * 100 : null;
+  return <span className="usage-share">
+    {share !== null && <span aria-hidden="true" className="usage-track"><span style={{ width: `${share}%` }} /></span>}
+    {rate(share)}
+  </span>;
+}
+
 /** 拖动预览和查询结果共用同一时间精度，短选区的边界也需能相互区分。 */
 export function UsageTimes({ startMs, endMs, activity = false }: { startMs: number; endMs: number; activity?: boolean }) {
   const precision = endMs - startMs < 1000 ? 'millisecond' : 'second';
@@ -44,7 +53,12 @@ export function UsageTimes({ startMs, endMs, activity = false }: { startMs: numb
 }
 
 /** 会话展开看模型与档位，分组展开看主会话。两者都只展示该行范围内的用量。 */
-function UsageDetails({ row }: { row: UsageRow }) {
+function UsageDetails({ row, total }: { row: UsageRow; total: number | null }) {
+  if ('sessions' in row && row.mode === 'project') {
+    return <div className="usage-project">
+      {row.sessions.map(session => <UsageItem key={session.detail.id} row={session} total={total} project />)}
+    </div>;
+  }
   const { format: rowTokens } = tokenDisplay(row);
   const grouped = 'sessions' in row;
   const parts = grouped ? row.sessions : [...row.breakdown].sort(byTokens);
@@ -62,7 +76,7 @@ function UsageDetails({ row }: { row: UsageRow }) {
     <table>
       <thead><tr>
         <th scope="col" title={attribution}>{grouped ? '会话 / 项目' : '模型 × 档位'}</th>
-        <th scope="col">用户消息</th><th scope="col">Token</th><th scope="col">含子代理</th>
+        <th scope="col">用户消息</th><th scope="col">Token</th><th scope="col">含子代理</th><th scope="col">选区占比</th>
       </tr></thead>
       <tbody>{parts.map(part => {
         const { key, name } = 'detail' in part ? { key: part.detail.id, name: sessionTitle(part.detail) }
@@ -71,6 +85,7 @@ function UsageDetails({ row }: { row: UsageRow }) {
         return <tr key={key}>
           <th scope="row">{name}{'detail' in part && <small>{projectLabel(part.detail)}</small>}{note}</th>
           <td>{count(part.messages)}</td><td>{tokens(amount)}</td><td>{format(part.agentTokens)}</td>
+          <td>{tokenShare(amount, total)}</td>
         </tr>;
       })}</tbody>
     </table>
@@ -80,7 +95,6 @@ function UsageDetails({ row }: { row: UsageRow }) {
 function UsageItem({ row, total, project }: { row: UsageRow; total: number | null; project?: boolean }) {
   const [open, setOpen] = useState(false);
   const { amount, note } = tokenDisplay(row);
-  const share = total && amount !== null ? amount / total * 100 : null;
   return <details className="usage-session" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="usage-columns">
       <span className="usage-title">
@@ -91,28 +105,18 @@ function UsageItem({ row, total, project }: { row: UsageRow; total: number | nul
       </span>
       <span>{count(row.messages)}</span>
       <strong>{tokens(amount)}</strong>
-      <span className="usage-share">
-        {share !== null && <span className="usage-track"><span style={{ width: `${share}%` }} /></span>}
-        {rate(share)}
-      </span>
+      {tokenShare(amount, total)}
     </summary>
-    {open && <UsageDetails row={row} />}
+    {open && <UsageDetails row={row} total={total} />}
   </details>;
 }
 
 function UsageList({ sessions, total, view }: { sessions: UsageSession[]; total: number | null; view: View }) {
-  const renderRow = (row: UsageSession) => <UsageItem key={row.detail.id} row={row} total={total} project={view.id === 'project'} />;
   return <div className="usage-list" key={view.id}>
     <div className="usage-columns usage-labels">
-      <span>{view.column}</span><span>用户消息</span><span>Token</span><span>Token 占比</span>
+      <span>{view.column}</span><span>用户消息</span><span>Token</span><span>选区占比</span>
     </div>
-    {view.id === 'project' ? groupProjects(sessions).map(([key, project]) => {
-      const subtotal = sumTokens(project.sessions);
-      return <section key={key ?? 'unassigned'} className="usage-project">
-        <h4><span>{project.name}</span><span>{project.sessions.length} 个会话 · {tokens(subtotal.total)} Token{subtotal.incomplete && subtotal.total !== null && '（部分）'}</span></h4>
-        {project.sessions.map(renderRow)}
-      </section>;
-    }) : view.id === 'session' ? sessions.map(renderRow)
+    {view.id === 'session' ? sessions.map(row => <UsageItem key={row.detail.id} row={row} total={total} />)
       : groupUsage(sessions, view.id).map(group => <UsageItem key={group.key} row={group} total={total} />)}
   </div>;
 }

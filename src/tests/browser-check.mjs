@@ -470,6 +470,8 @@ async function verifySessionDetails(browser) {
   await page.close();
 }
 
+const groupValues = row => row.locator('.usage-title > *, :scope > :not(.usage-title)').allTextContents();
+
 async function verifyUsageSelection(page, chart, working, quota, publish, waitHistory, completeHistory) {
   const usage = page.getByRole('region', { name: '选区用量' });
   const requests = () => page.evaluate(() => window.__sessionFixture.usageRequests.map(item => item.args));
@@ -535,16 +537,27 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
   await finish(0, '旧查询失败');
   await usage.getByText('1,700', { exact: true }).waitFor();
   assert.equal(await usage.getByText('旧查询失败').count(), 0);
-  const rows = usage.locator('.usage-session:visible');
+  const rows = usage.locator('.usage-list > .usage-session:visible');
   assert.equal(await rows.count(), 2, '账号不明的会话单列，不合并到当前账号');
   assert.match(await rows.first().textContent(), /未命名会话.*1,000.*58\.8%/);
   await rows.first().locator('summary').click();
   await rows.first().locator('dl').waitFor();
   assert.match(await rows.first().innerText(), /子代理\s*200/);
   assert.deepEqual(await rows.first().locator('tbody tr').last().locator('th, td').allTextContents(),
-    ['未知 × high', '0', '200', '200'], '会话展开保留子代理模型缺失时的档位与消耗');
+    ['未知 × high', '0', '200', '200', '11.8%'], '会话展开保留子代理模型缺失时的档位、消耗与选区占比');
   await usage.getByRole('button', { name: '按项目' }).click();
   assert.equal(await rows.count(), 2);
+  const project = rows.first();
+  const heading = project.locator(':scope > summary');
+  const child = project.locator('.usage-session');
+  assert.deepEqual(await groupValues(heading), ['工作目录 · work\\overlay', '1 个会话', '0', '1,000', '58.8%']);
+  assert.deepEqual(await groupValues(rows.nth(1).locator('summary')), ['Codex', '1 个会话', '2', '700', '41.2%']);
+  assert.equal(await child.isVisible(), false, '按项目默认收起');
+  await heading.click();
+  await child.waitFor();
+  assert.equal(await child.locator('.usage-share').innerText(), '58.8%');
+  await heading.press('Enter');
+  await child.waitFor({ state: 'hidden' });
   assert.equal(await usage.getByText('1,700', { exact: true }).count(), 1);
   await usage.getByText(/^账号未确认/).click();
   assert.equal(await rows.count(), 3);
@@ -553,8 +566,10 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
   assert.match(await usage.innerText(), /77 Token.*账号和主会话均未确认/);
   assert.match(await usage.innerText(), /1\.5\s*个百分点/);
   await page.setViewportSize({ width: 360, height: 660 });
-  await rows.first().locator('summary').click();
-  await rows.first().locator('dl').waitFor();
+  await heading.click();
+  await child.locator('summary').click();
+  await child.locator('dl').waitFor();
+  assert.deepEqual(await child.locator('tbody .usage-share').allTextContents(), ['47.1%', '11.8%']);
   assert.ok(await usage.evaluate(el => el.scrollWidth <= el.clientWidth), '窄面板展开时不横向溢出');
   await usage.screenshot({ path: path.join(output, 'usage-narrow.png') });
   await verifyUsageGroups(page, usage);
@@ -606,12 +621,14 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
     ['1', '2', '—'], '缺失 Token 不影响可确认的会话和消息数');
   assert.match(await usage.innerText(), /平均 — Token/);
   await usage.getByRole('button', { name: '按项目' }).click();
-  assert.match(await usage.locator('h4').innerText(), /— Token/);
+  assert.match(await heading.innerText(), /Token 未知/);
   assert.equal(await rows.locator('strong').innerText(), '—');
   assert.equal(await rows.locator('.usage-share').innerText(), '—');
-  await rows.locator('summary').click();
-  await rows.locator('dl').waitFor();
-  assert.deepEqual(await rows.locator('dd').allTextContents(), Array(5).fill('—'));
+  await heading.click();
+  await child.locator('summary').click();
+  await child.locator('dl').waitFor();
+  assert.deepEqual(await child.locator('dd').allTextContents(), Array(5).fill('—'));
+  assert.equal(await child.locator('tbody .usage-share').innerText(), '—');
   await usage.getByRole('button', { name: '模型 × 档位' }).click();
   const missingGroup = usage.locator('.usage-list summary');
   assert.match(await missingGroup.locator('.usage-title').textContent(), /未知 × 未知.*Token 未知/);
@@ -646,7 +663,6 @@ async function verifyUsageGroups(page, usage) {
   const summary = current.locator('summary');
   const overview = usage.locator('.usage-overview');
   const original = await overview.innerText();
-  const groupValues = row => row.locator('.usage-title > *, :scope > :not(.usage-title)').allTextContents();
   await usage.getByRole('button', { name: '按模型' }).click();
   assert.equal(await summary.count(), 3);
   assert.deepEqual(await groupValues(summary.first()), ['gpt-5', '2 个会话', '2', '1,300', '76.5%']);
@@ -655,13 +671,14 @@ async function verifyUsageGroups(page, usage) {
     '账号未确认组单独计算占比');
   await unknownGroup.click();
   await unknown.locator('tbody').waitFor();
+  assert.equal(await unknown.locator('tbody .usage-share').innerText(), '100%');
   await summary.first().click();
   await current.locator('tbody').waitFor();
   const contributions = current.locator('tbody tr');
   assert.equal(await contributions.count(), 2);
-  assert.match(await contributions.first().textContent(), /未命名会话.*800/);
-  assert.deepEqual(await contributions.last().locator('td').allTextContents(), ['2', '500', '0'],
-    '同一会话跨档位只合并该模型的消息和用量');
+  assert.match(await contributions.first().textContent(), /未命名会话.*800.*47\.1%/);
+  assert.deepEqual(await contributions.last().locator('td').allTextContents(), ['2', '500', '0', '29.4%'],
+    '跨档位只合并该模型内的贡献，分母仍为选区总量 1,700');
   for (const width of [1040, 760, 360]) {
     await page.setViewportSize({ width, height: 660 });
     assert.ok(await usage.evaluate(el => el.scrollWidth <= el.clientWidth), `分组在 ${width}px 展开时不横向溢出`);
@@ -669,9 +686,14 @@ async function verifyUsageGroups(page, usage) {
   await usage.screenshot({ path: path.join(output, 'usage-models-narrow.png') });
   await usage.getByRole('button', { name: '按档位' }).click();
   assert.deepEqual(await groupValues(summary.first()), ['xhigh', '2 个会话', '1', '1,200', '70.6%']);
+  await summary.first().click();
+  await current.locator('tbody').waitFor();
+  assert.deepEqual(await current.locator('tbody .usage-share').allTextContents(), ['47.1%', '23.5%']);
   await usage.getByRole('button', { name: '模型 × 档位' }).click();
   assert.deepEqual(await summary.locator('.usage-title > span').allTextContents(),
     ['gpt-5 × xhigh', '未知 × high', 'mini × 未知', 'gpt-5 × high']);
+  await summary.last().click();
+  assert.equal(await current.locator('tbody .usage-share').innerText(), '5.9%');
   assert.equal(await overview.innerText(), original, '分组不重复计入跨模型、跨档位的会话');
 }
 

@@ -102,6 +102,22 @@ test('同一会话切换档位后在模型组内只计一次，按组内贡献�
   assert.equal(groups[1].sessions[0].agentTokens, 30);
 });
 
+test('项目按合计排序，同名项目单列，组内仍可展开原会话详情', () => {
+  const largest = session('C', 99, 'backend');
+  largest.input = 60;
+  largest.total = largest.breakdown[0].total = 80;
+  const first = session('A', 98);
+  first.input = 20;
+  first.total = first.breakdown[0].total = 40;
+  const rows = [largest, first, switched];
+  const groups = usage.groupUsage(rows, 'project');
+  assert.deepEqual(groups.map(g => [g.key, g.sessions.length, g.messages, g.total]), [
+    ['web', 2, 4, 90], ['backend', 1, 1, 80],
+  ]);
+  assert.deepEqual(groups[0].sessions, [switched, first]);
+  assert.deepEqual(rows, [largest, first, switched]);
+});
+
 test('模型、档位及其组合按用量降序排列，跨组会话不增加概览，切换分组不改变明细', () => {
   const rows = [switched, session('A', 99)];
   const original = structuredClone(rows);

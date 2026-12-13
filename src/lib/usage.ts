@@ -1,4 +1,5 @@
 import type { UsageBreakdown, UsageSession } from './types.ts';
+import { groupProjects } from './sessionDetails.ts';
 
 /** 各级合计共用。缺失事件且没有可确认的用量时，不能把未读到的 Token 当成零。 */
 export function sumTokens(rows: Pick<UsageSession, 'total' | 'incomplete'>[]) {
@@ -21,8 +22,19 @@ export function byTokens(a: { total: number | null }, b: { total: number | null 
   return (b.total ?? 0) - (a.total ?? 0);
 }
 
+// 分组列表由本次查询新建，可就地排序。项目保留完整会话，其他分组只含该组内的贡献。
+function groupTotals<T extends SessionContribution>(sessions: T[]) {
+  const messages = sessions.reduce((sum, row) => sum + row.messages, 0);
+  return { sessions: sessions.sort(byTokens), messages, ...sumTokens(sessions) };
+}
+
 /** 每次只传入同一账号范围的会话。先合并同组内的主会话，再按其在该组内的实际贡献排序。 */
-export function groupUsage(rows: UsageSession[], mode: UsageGrouping) {
+export function groupUsage(rows: UsageSession[], mode: UsageGrouping | 'project') {
+  if (mode === 'project') {
+    return groupProjects(rows).map(([key, project]) => ({
+      mode, key: key ?? 'unassigned', name: project.name, ...groupTotals(project.sessions),
+    })).sort(byTokens);
+  }
   const groups = new Map<string, { name: string; sessions: Map<string, SessionContribution> }>();
   for (const { detail, breakdown } of rows) {
     for (const part of breakdown) {
@@ -43,11 +55,9 @@ export function groupUsage(rows: UsageSession[], mode: UsageGrouping) {
       row.incomplete ||= part.incomplete;
     }
   }
-  return [...groups].map(([key, group]) => {
-    const sessions = [...group.sessions.values()].sort(byTokens);
-    const messages = sessions.reduce((sum, row) => sum + row.messages, 0);
-    return { key, name: group.name, sessions, messages, ...sumTokens(sessions) };
-  }).sort(byTokens);
+  return [...groups].map(([key, group]) => ({
+    mode, key, name: group.name, ...groupTotals([...group.sessions.values()]),
+  })).sort(byTokens);
 }
 
 /** 分别汇总当前账号和账号未确认的会话。子代理及缓存、推理均已包含在各项总量中。 */
