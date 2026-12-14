@@ -10,7 +10,7 @@ export const initialSnapshot: AppSnapshot = {
   sessions: null, sessionError: null, quota: null, status: 'connecting', error: null, locked: false, overlayVisible: true,
   activation: null, earlyWeeklyResetAt: null, codexShort: null, subscriptions: [],
   settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true,
-    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.30',
+    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.31',
 };
 const now = Math.floor(Date.now() / 1000);
 const demoSession = (id: string, title: string, project: string, completionId: string | null = null): SessionDetail =>
@@ -62,7 +62,6 @@ export async function subscribeState(callback: (snapshot: AppSnapshot) => void):
   if (!desktopMode) return () => {};
   return listen<AppSnapshot>('state-changed', event => callback(event.payload));
 }
-let demoHistory: HistoryPoint[] = [];
 /** 图表与本地数据库共用绝对秒数，切换窗口不改变同一时刻的历史读数。 */
 export async function getHistory(start: number, end: number, revision: number): Promise<HistoryPoint[]> {
   if (!demoMode) return command('get_history', { start, end, revision });
@@ -70,7 +69,7 @@ export async function getHistory(start: number, end: number, revision: number): 
   const step = 900;
   const first = now + Math.ceil((start - now) / step) * step;
   const count = Math.floor((end - first) / step) + 1;
-  demoHistory = Array.from({ length: count }, (_, index) => {
+  return Array.from({ length: count }, (_, index) => {
     const recordedAt = first + index * step;
     const week = 7 * 86400;
     const reset = demoSnapshot.quota!.resetsAt!;
@@ -81,11 +80,10 @@ export async function getHistory(start: number, end: number, revision: number): 
       resetsAt, windowMinutes: 10080, segment: String(resetsAt),
     };
   });
-  return demoHistory;
 }
 
-/** 只在提交选区或主动重试时读取，时间为左闭右开的 Unix 毫秒。 */
-export async function getUsage(startMs: number, endMs: number, revision: number): Promise<UsageResult> {
+/** 选区按左闭右开的 Unix 毫秒查询。演示从已提交的曲线取样，取消预览不会改变分析数据。 */
+export async function getUsage(startMs: number, endMs: number, revision: number, demoHistory: HistoryPoint[]): Promise<UsageResult> {
   if (!demoMode) return command('get_usage', { startMs, endMs, revision });
   // 在演示曲线上放置独立的会话活动，移动边界时同一条活动只落在一个区间里。
   const details = [...workingDetails, ...unreadCompletedDetails];

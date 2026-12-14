@@ -24,3 +24,9 @@
 
 - [x] 更新 README.md、manual/usage-analysis.md 和版本。用 bash scripts/build-windows.sh 执行测试并生成便携包，检查 Clippy、格式和包校验值。
 - [x] 运行 npm run dev 和 node src/tests/browser-check.mjs，检查 360 像素及桌面布局、拖选时段和原有交互。在 docs/verification.md 记录验证结果并完成提交。
+
+## 拖动中实时预览
+
+- [x] 在 src/tests/browser-check.mjs 中按住手柄和中间区域，读取新的时间范围并在松手前验证 SVG 读数与横轴。覆盖连续移动、空白时段、失败、取消和迟到响应。
+- [x] 在 src/components/HistoryTimeline.tsx 中沿用现有的拖动基准。由 src/components/HistoryPanel.tsx 合并预览请求，复用 getHistory，每次最多保留一个读取中的预览和一个最新目标。预览结果和原窗口分开保存，提交复用相同时段的请求，取消恢复原图和分析。
+- [x] 核对浏览器回归、实际历史和发布包，更新使用说明与验证记录。

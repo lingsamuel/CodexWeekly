@@ -38,7 +38,7 @@ export function HistoryChart({ points, hours, until, autoFit = true, following =
   following?: boolean;
   loading: boolean;
   selection: UsageSelection | null;
-  onSelect: (startMs: number, endMs: number) => void;
+  onSelect?: (startMs: number, endMs: number) => void;
 }) {
   const id = useId().replaceAll(':', '');
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -96,7 +96,8 @@ export function HistoryChart({ points, hours, until, autoFit = true, following =
     return start + fraction * (end - start);
   }
   function beginDrag(event: PointerEvent<SVGSVGElement>) {
-    if (event.button !== 0 || drag || !event.isPrimary) return;
+    // 最终范围尚未读完时仍展示最近的预览，不能用这条旧横轴发起分析。
+    if (!onSelect || event.button !== 0 || drag || !event.isPrimary) return;
     const time = pointerTime(event);
     if (time === undefined) return;
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -111,7 +112,7 @@ export function HistoryChart({ points, hours, until, autoFit = true, following =
     const range = interval(drag.anchorMs, time);
     if (!range) { setCursorTime(time); return; }
     setCursorTime(null);
-    onSelect(range.startMs, range.endMs);
+    onSelect?.(range.startMs, range.endMs);
   }
   function cancelDrag(event: PointerEvent<SVGSVGElement>) {
     if (drag?.pointerId !== event.pointerId) return;
@@ -157,8 +158,9 @@ export function HistoryChart({ points, hours, until, autoFit = true, following =
       })}
       {selected && <g><line x1={cursorX} x2={cursorX} y1={top} y2={y(0)} stroke="#8cb6a1" /><circle cx={cursorX} cy={cursorY} r="5" fill="#459b7a" stroke="white" strokeWidth="2" /></g>}
     </svg>
-    {validPoints.length === 1 && <p className="chart-hint" role="status">这个时段只有 1 次采样，可扩大时间窗口查看其他读数。</p>}
     <div id={`${id}-detail`} role="status" aria-live="polite" className="chart-detail" style={{ aspectRatio: `${width} / ${height}` }}>
+      {validPoints.length === 1 && !selected && !range && <p className="chart-hint"
+        style={{ top: validPoints[0].remainingPercent > 50 ? '65%' : '25%' }}>这个时段只有 1 次采样，可扩大时间窗口查看其他读数。</p>}
       {preview && <div className="chart-selection-time"><UsageTimes {...preview} /></div>}
       {selected && <div className={`chart-tooltip${cursorY < height / 2 ? ' is-below' : ''}`}
         style={{

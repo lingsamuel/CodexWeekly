@@ -65,7 +65,7 @@ async function verifySessionDetails(browser) {
         calls.push({ command, args });
         if (command === 'get_snapshot') return snapshot;
         if (command === 'list_distros') return [];
-        if (command === 'get_history') return new Promise((resolve, reject) => { historyRequests.push({ revision: args.revision, resolve, reject }); });
+        if (command === 'get_history') return new Promise((resolve, reject) => { historyRequests.push({ ...args, resolve, reject }); });
         if (command === 'get_usage') return new Promise((resolve, reject) => { usageRequests.push({ args, resolve, reject }); });
         if (command === 'update_settings') {
           snapshot = { ...snapshot, settings: args.settings, sourceRevision: 2, historyRevision: snapshot.historyRevision + 1, quota: null, sessions: null, status: 'connecting' };
@@ -78,12 +78,14 @@ async function verifySessionDetails(browser) {
         }
       },
     };
+    // 松手时旧预览可以还在读，按起点区分同一账号下需要逆序完成的两个请求。
+    const matchesHistory = (request, revision, start) => request.revision === revision && (start === undefined || request.start === start);
     window.__sessionFixture = {
       calls, emit, usageRequests,
-      hasPendingHistory: revision => historyRequests.some(request => request.revision === revision),
-      completeHistory(revision, points) {
+      hasPendingHistory: (revision, start) => historyRequests.some(request => matchesHistory(request, revision, start)),
+      completeHistory(revision, points, start) {
         for (let i = historyRequests.length - 1; i >= 0; i--) {
-          if (historyRequests[i].revision !== revision) continue;
+          if (!matchesHistory(historyRequests[i], revision, start)) continue;
           const request = historyRequests.splice(i, 1)[0];
           if (typeof points === 'string') request.reject(points);
           else request.resolve(points);
@@ -431,8 +433,10 @@ async function verifySessionDetails(browser) {
   await dashboardWarning.waitFor({ state: 'detached' });
   const quota = { recordedAt: Math.floor(clockStart.getTime() / 1000), remainingPercent: 73, resetsAt: null, windowMinutes: 10080 };
   const points = [{ ...quota, recordedAt: quota.recordedAt - 60, segment: 'test' }, { ...quota, segment: 'test' }];
-  const waitHistory = revision => page.waitForFunction(revision => window.__sessionFixture.hasPendingHistory(revision), revision, { polling: 50 });
-  const completeHistory = (revision, data = points) => page.evaluate(([revision, points]) => window.__sessionFixture.completeHistory(revision, points), [revision, data]);
+  const waitHistory = (revision, start) => page.waitForFunction(([revision, start]) =>
+    window.__sessionFixture.hasPendingHistory(revision, start), [revision, start], { polling: 50 });
+  const completeHistory = (revision, data = points, start) => page.evaluate(([revision, points, start]) =>
+    window.__sessionFixture.completeHistory(revision, points, start), [revision, data, start]);
   await publish({ quota });
   await waitHistory(1);
   await completeHistory(1);
@@ -448,6 +452,8 @@ async function verifySessionDetails(browser) {
   await chart.waitFor({ state: 'hidden' });
   await completeHistory(2);
   assert.equal(await chart.count(), 0, '切换后不显示旧请求返回的历史');
+  // 给拖动期间推进的动画帧预留整秒，同时保留非零毫秒以验证最新端的用量范围。
+  await page.clock.fastForward(1100 - await page.evaluate(() => Date.now() % 1000));
   await publish({ quota, historyRevision: 3, status: 'online' });
   await waitHistory(3);
   await completeHistory(3);
@@ -514,33 +520,70 @@ async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHi
     if (daysEnd === 0) assert.ok(Math.abs(grips[2].x + grips[2].width - x(0)) < 0.1, '最新端右手柄贴齐底轨');
   }
 
-  async function loadWindow(start, end, empty = false) {
-    await waitHistory(3);
+  async function expectRequest(start, end) {
+    await waitHistory(3, start);
     const history = await calls('get_history');
-    assert.equal(history.length, ++historyCount, '每次提交时间窗口只读一次历史');
+    assert.equal(history.length, ++historyCount, '合并连续移动，松手复用相同范围的预览');
     assert.deepEqual([history.at(-1).start, history.at(-1).end], [start, end], '读取指定的绝对时段');
-    // 只在窗口中段提供采样，主图拖选仍应覆盖两侧没有读数的区域。
-    await completeHistory(3, empty ? [] : [.25, .75].map(fraction =>
-      ({ ...quota, segment: 'test', recordedAt: start + fraction * (end - start) })));
-    if (empty) await panel.locator('.chart-empty').filter({ hasText: /没有记录/ }).waitFor();
-    else await chart.waitFor();
   }
 
-  async function dragTimeline(handle, days) {
+  // 在窗口中段给出两个同值采样，用实际绘制位置同时检查主图的横轴和余量。
+  const readings = (start, end, remainingPercent) => [.25, .75].map(fraction =>
+    ({ ...quota, segment: 'test', recordedAt: start + fraction * (end - start), remainingPercent }));
+  const axis = () => chart.locator(':scope > text.chart-axis').allTextContents();
+  async function checkCurve(remainingPercent) {
+    await page.waitForFunction(percent => {
+      const path = document.querySelector('.history-chart .history-line');
+      if (!path) return false;
+      const box = path.getBBox();
+      const grid = path.ownerSVGElement.querySelectorAll('g line');
+      const top = grid[0].getBBox();
+      const bottom = grid[4].getBBox();
+      return Math.abs((box.x - top.x) / top.width - .25) < .001
+        && Math.abs(box.width / top.width - .5) < .001
+        && Math.abs(100 * (bottom.y - box.y) / (bottom.y - top.y) - percent) < .01;
+    }, remainingPercent, { polling: 30, timeout: 2000 });
+  }
+
+  async function loadWindow(start, end, percent = quota.remainingPercent) {
+    await expectRequest(start, end);
+    await completeHistory(3, percent === null ? [] : readings(start, end, percent), start);
+    if (percent === null) await panel.locator('.chart-empty').filter({ hasText: /没有记录/ }).waitFor();
+    else await checkCurve(percent);
+  }
+
+  async function dragTimeline(handle, days, steps = 1) {
     await handle.scrollIntoViewIfNeeded();
     const { x, y, width, height } = await handle.boundingBox();
     const track = await panel.locator('.timeline-track').boundingBox();
     await page.mouse.move(x + width / 2, y + height / 2);
     await page.mouse.down();
-    await page.mouse.move(x + width / 2 + days * track.width / 90, y + height / 2, { steps: 4 });
+    async function move(offset, steps = 1) {
+      await page.mouse.move(x + width / 2 + offset * track.width / 90, y + height / 2, { steps });
+      await page.clock.runFor(32);
+    }
+    await move(days, steps);
+    return move;
   }
 
-  async function checkPreview(start, end) {
+  async function checkDates(start, end) {
     await page.waitForFunction(([start, end]) => {
       const times = document.querySelectorAll('.history-timeline time');
       return Date.parse(times[0].dateTime) === start * 1000 && Date.parse(times[1].dateTime) === end * 1000;
     }, [start, end], { polling: 50, timeout: 2000 });
-    assert.equal((await calls('get_history')).length, historyCount, '拖动预览和取消不读取历史');
+    assert.equal((await calls('get_history')).length, historyCount, '当前窗口不重复读取历史');
+  }
+
+  async function previewAndCommit(handle, days, start, end, percent) {
+    const previousAxis = await axis();
+    await dragTimeline(handle, days, 4);
+    assert.deepEqual(await axis(), previousAxis, '预览未返回时保留旧图和原横轴');
+    await loadWindow(start, end, percent);
+    await checkDates(start, end);
+    assert.notDeepEqual(await axis(), previousAxis, '松手前横轴随读数一起更新');
+    await page.mouse.up();
+    await checkDates(start, end);
+    await checkCurve(percent);
   }
 
   await left.press('Home');
@@ -551,10 +594,7 @@ async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHi
   await checkTrack(89, 0);
   await panel.getByRole('button', { name: '3 天' }).click();
   await loadWindow(ago(3), now);
-  await dragTimeline(middle, -5);
-  await checkPreview(ago(8), ago(5));
-  await page.mouse.up();
-  await loadWindow(ago(8), ago(5));
+  await previewAndCommit(middle, -5, ago(8), ago(5), 61);
   await checkTrack(8, 5);
   assert.equal((await calls('get_usage')).length, usageCount, '平移时间窗口不扫描会话日志');
 
@@ -564,19 +604,55 @@ async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHi
   await usage.waitFor();
   const selection = (await calls('get_usage')).at(-1);
   assert.deepEqual([selection.startMs, selection.endMs], [ago(8) * 1000, ago(5) * 1000], '拖选使用历史窗口的时间轴');
-  await dragTimeline(left, -1);
-  await page.mouse.up();
-  await loadWindow(ago(9), ago(5));
-  await usage.waitFor({ state: 'detached' });
-  await dragTimeline(right, 1);
-  await page.mouse.up();
-  await loadWindow(ago(9), ago(4));
 
-  await dragTimeline(middle, -2);
-  await checkPreview(ago(11), ago(6));
+  // 读取期间反复移动，只需补读最后停留的窗口。后续预览失败应保留刚画好的曲线。
+  const selectedAxis = await axis();
+  const move = await dragTimeline(middle, -1);
+  await expectRequest(ago(9), ago(6));
+  await move(-4);
+  await move(-2);
+  await checkDates(ago(10), ago(7));
+  await checkCurve(61);
+  await completeHistory(3, readings(ago(9), ago(6), 15));
+  await page.clock.runFor(32);
+  await loadWindow(ago(10), ago(7), 24);
+  const previewAxis = await axis();
+  await move(-4);
+  await expectRequest(ago(12), ago(9));
+  await completeHistory(3, '预览读取失败');
+  await checkCurve(24);
+  assert.deepEqual(await axis(), previewAxis, '预览失败保留此前完整的曲线');
+  const gripY = async () => (await middle.boundingBox()).y;
+  const originalY = await gripY();
+  await move(-3);
+  await loadWindow(ago(11), ago(8), null);
+  assert.equal(await gripY(), originalY, '经过空白时段，时间轴不能跳离指针');
+  await move(-6);
+  await expectRequest(ago(14), ago(11));
+  await completeHistory(3, [{ ...quota, recordedAt: ago(13), segment: 'test' }]);
+  await panel.locator('.chart-hint').waitFor();
+  assert.equal(await gripY(), originalY, '单个读数的提示不能改变时间轴位置');
+  await move(-4);
+  await loadWindow(ago(12), ago(9), 42);
+  await move(-5);
+  await expectRequest(ago(13), ago(10));
+  // 即使焦点已离开手柄，Esc 也应先取消正在进行的时间轴拖动，保留原分析。
+  await chart.focus();
   await page.keyboard.press('Escape');
   await page.mouse.up();
-  await checkPreview(ago(9), ago(4));
+  await completeHistory(3, readings(ago(13), ago(10), 8));
+  await checkDates(ago(8), ago(5));
+  await checkCurve(61);
+  assert.deepEqual(await axis(), selectedAxis, '取消后迟到的预览不能覆盖原图');
+  await chart.locator('.chart-selection').waitFor();
+  await usage.waitFor();
+  assert.deepEqual(await usage.locator('time').evaluateAll(times => times.map(el => Date.parse(el.dateTime))),
+    [selection.startMs, selection.endMs], '取消时间轴拖动后恢复原分析区间');
+  assert.equal((await calls('get_usage')).length, usageCount + 1, '恢复选区不重复查询会话');
+
+  await previewAndCommit(left, -1, ago(9), ago(5), 53);
+  await usage.waitFor({ state: 'detached' });
+  await previewAndCommit(right, 1, ago(9), ago(4), 47);
   await middle.press('Shift+ArrowLeft');
   await loadWindow(ago(10), ago(5));
   await middle.press('ArrowRight');
@@ -602,12 +678,15 @@ async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHi
   await checkTrack(1 + 1 / 24, 1);
   assert.ok((await right.boundingBox()).x < atRight.x, '短窗口离开最新端，手柄也应立即移动');
   await middle.press('Home');
-  await loadWindow(latest - 90 * day, latest - 90 * day + 3600, true);
+  await loadWindow(latest - 90 * day, latest - 90 * day + 3600, null);
   await checkTrack(90, 90 - 1 / 24);
   assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), '窄屏空白时段的时间轴不横向溢出');
   await dragTimeline(middle, 5);
+  await expectRequest(latest - 85 * day, latest - 85 * day + 3600);
   await page.mouse.up();
-  await loadWindow(latest - 85 * day, latest - 85 * day + 3600);
+  await completeHistory(3, readings(latest - 85 * day, latest - 85 * day + 3600, 39));
+  await checkCurve(39);
+  await checkDates(latest - 85 * day, latest - 85 * day + 3600);
   await middle.press('End');
   await loadWindow(latest - 3600, latest);
 
@@ -615,11 +694,10 @@ async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHi
   const previousPlot = await chart.locator('.history-line').boundingBox();
   await page.clock.fastForward(3600_000);
   await publish({ quota: { ...quota, recordedAt: latest + 3600 } });
-  await waitHistory(3);
-  historyCount++;
+  await expectRequest(latest, latest + 3600);
   await completeHistory(3, '同步时读取失败');
   await panel.getByRole('alert').filter({ hasText: '同步时读取失败' }).waitFor();
-  await checkPreview(latest - 3600, latest);
+  await checkDates(latest - 3600, latest);
   const retainedPlot = await chart.locator('.history-line').boundingBox();
   assert.equal(retainedPlot.x, previousPlot.x);
   assert.equal(retainedPlot.width, previousPlot.width);
@@ -630,9 +708,22 @@ async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHi
 
   await page.setViewportSize({ width: 1040, height: 760 });
   await panel.evaluate(el => { el.style.zoom = '1.25'; });
-  await dragTimeline(middle, -5);
+  // 旧预览未返回就松手，最终范围应能立即提交，之后再返回的旧数据必须失效。
+  const moveZoomed = await dragTimeline(middle, -1);
+  await loadWindow(recovered - day - 3600, recovered - day, 57);
+  await moveZoomed(-2);
+  await expectRequest(recovered - 2 * day - 3600, recovered - 2 * day);
+  await moveZoomed(-5);
+  await checkDates(recovered - 5 * day - 3600, recovered - 5 * day);
   await page.mouse.up();
-  await loadWindow(recovered - 5 * day - 3600, recovered - 5 * day);
+  await checkCurve(57);
+  await dragChart(page, chart, .1, .9);
+  await page.mouse.up();
+  assert.equal((await calls('get_usage')).length, usageCount + 1, '等待最终窗口时不能用旧预览的时间轴拖选分析');
+  await loadWindow(recovered - 5 * day - 3600, recovered - 5 * day, 32);
+  await completeHistory(3, readings(recovered - 2 * day - 3600, recovered - 2 * day, 6));
+  await checkDates(recovered - 5 * day - 3600, recovered - 5 * day);
+  await checkCurve(32);
   // 刷新之后最新端比整天多出 61 秒，拖到最右应越过整天吸附，重新跟随。
   await page.clock.fastForward(61_000);
   const advanced = recovered + 61;

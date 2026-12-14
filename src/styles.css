@@ -140,11 +140,16 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -1.2px; line-height: 1.3
 .timeline-move::after { content: ''; position: absolute; inset: 12px auto auto 50%; transform: translateX(-50%); width: 3px; height: 3px; border-radius: 50%; background: #468568; box-shadow: -5px 0 #468568, 5px 0 #468568; }
 .timeline-ticks { display: flex; justify-content: space-between; margin: 0 30px; color: #819788; font-size: 9px; }
 .timeline-ticks span { width: 0; display: flex; justify-content: center; white-space: nowrap; }
-.chart-wrap { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 14px; }
+/* 拖过空白或单点时段时，保持曲线区域等高，避免手柄上下跳动。 */
+.chart-wrap, .chart-empty { margin-top: 14px; }
+.chart-wrap { display: grid; grid-template-columns: minmax(0, 1fr); }
 .history-chart, .chart-detail { grid-area: 1 / 1; }
 .history-chart { display: block; width: 100%; min-height: 120px; overflow: visible; cursor: crosshair; user-select: none; touch-action: pan-y; }
 .history-chart:focus:not(:focus-visible) { outline: none; }
-.chart-hint { margin: 3px 0 0; color: #8a9b81; font-size: 10px; text-align: center; }
+.is-previewing .history-chart { cursor: default; }
+/* 预览时暂时收起原选区的结果，保留布局和已展开的会话，取消即可还原。 */
+.is-previewing .usage-analysis { visibility: hidden; }
+.chart-hint { position: absolute; width: 100%; color: #8a9b81; font-size: 10px; text-align: center; }
 .chart-axis { font-size: 9px; fill: #a1aa98; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
 /* 与 SVG 的 viewBox 等比居中，矮窗口两侧的留白和下方的单次采样提示都不参与定位。 */
 .chart-detail { position: relative; place-self: center; width: 100%; pointer-events: none; container-type: size; }
@@ -153,7 +158,7 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -1.2px; line-height: 1.3
 @container (height < 140px) { .chart-tooltip { padding-block: 3px; line-height: 1.3; } }
 .chart-tooltip span { color: #9aa68f; font-size: 9px; }
 .chart-tooltip strong { color: #4d8061; font-weight: 600; font-size: 11px; }
-.chart-empty { min-height: 176px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #8a9b81; text-align: center; padding: 20px 14px; gap: 8px; }
+.chart-empty { width: 100%; aspect-ratio: 900 / 168; min-height: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #8a9b81; text-align: center; padding: 6px 14px; gap: 8px; }
 .empty-icon { width: 41px; height: 41px; display: grid; place-items: center; background: #f1f6ec; color: #9bb18e; border-radius: 11px; margin-bottom: 2px; }
 .chart-empty strong { color: #788c70; font-size: 12px; font-weight: 500; }
 .chart-empty p { color: #a1ab97; font-size: 10px; max-width: 350px; line-height: 1.8; overflow-wrap: anywhere; }
@@ -327,7 +332,7 @@ html[data-view="overlay"] #root { width: 100%; height: 100%; }
 .quota-ring.is-sync-failed .ring-value-gradient > stop:first-child { stop-color: #b94d59; }
 .quota-ring.is-sync-failed .ring-value-gradient > stop:nth-child(2) { stop-color: #d66a70; }
 .quota-ring.is-sync-failed .ring-value-gradient > stop:last-child { stop-color: #e89587; }
-@media (min-width: 1100px) { .dashboard { padding-top: 25px; } .history-chart { max-height: 224px; } }
+@media (min-width: 1100px) { .dashboard { padding-top: 25px; } .history-chart, .chart-empty { max-height: 224px; } }
 @media (max-width: 900px) {
   .dashboard { padding: 18px 25px 14px; }
   .app-header { padding-bottom: 14px; }
@@ -364,10 +369,9 @@ html[data-view="overlay"] #root { width: 100%; height: 100%; }
   .quota-ring--dashboard .ring-eyebrow { font-size: 6px; letter-spacing: 1.2px; }
   .quota-ring--dashboard .ring-caption { font-size: 6.5px; }
   .trend-panel { margin-top: 13px; padding-top: 13px; }
-  .history-chart, .chart-detail { height: 120px; }
+  .history-chart, .chart-detail, .chart-empty { height: 120px; }
   .chart-detail { width: auto; max-width: 100%; }
-  .chart-wrap { margin-top: 8px; }
-  .chart-empty { min-height: 120px; }
+  .chart-wrap, .chart-empty { margin-top: 8px; }
   .settings-panel { margin-top: 13px; padding-top: 10px; padding-bottom: 10px; }
   .app-footer { padding-top: 12px; }
 }

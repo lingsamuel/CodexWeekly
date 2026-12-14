@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react';
 import { dateTime } from '../lib/format';
 import { adjustHistoryWindow, historyHours } from '../lib/history';
@@ -40,10 +40,11 @@ function previewAt(drag: Drag, x: number) {
 }
 
 /** 只负责浏览历史，不发起用量查询。拖动时锁定时间基准和轨道像素比例。 */
-export function HistoryTimeline({ range, now, onChange }: {
+export function HistoryTimeline({ range, now, onChange, onPreview }: {
   range: Range;
   now: number;
   onChange: (hours: number, until: number | null) => void;
+  onPreview: (range: Range | null) => void;
 }) {
   const track = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -59,9 +60,31 @@ export function HistoryTimeline({ range, now, onChange }: {
 
   function commit(next: Range) {
     const original = drag?.original ?? range;
-    if (original.start === next.start && original.end === next.end) return;
+    if (original.start === next.start && original.end === next.end) {
+      if (drag) onPreview(null);
+      return;
+    }
     onChange((next.end - next.start) / 3600, next.end === latest ? null : next.end);
   }
+
+  function cancel() {
+    setDrag(null);
+    onPreview(null);
+  }
+
+  // 指针捕获不锁定键盘焦点。先取消正在进行的拖动，避免 Esc 同时清除原分析选区。
+  const cancelDrag = useEffectEvent(cancel);
+  const dragging = drag !== null;
+  useEffect(() => {
+    if (!dragging) return;
+    function escape(event: globalThis.KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      cancelDrag();
+    }
+    window.addEventListener('keydown', escape, true);
+    return () => window.removeEventListener('keydown', escape, true);
+  }, [dragging]);
 
   function begin(event: PointerEvent<HTMLButtonElement>, part: WindowPart) {
     if (!event.isPrimary || event.button !== 0 || drag || !track.current) return;
@@ -72,14 +95,7 @@ export function HistoryTimeline({ range, now, onChange }: {
   }
 
   function navigate(event: KeyboardEvent<HTMLButtonElement>, part: WindowPart) {
-    if (drag) {
-      if (event.key === 'Escape') {
-        // 取消时间轴操作时保留原主图的分析选区。
-        event.stopPropagation();
-        setDrag(null);
-      }
-      return;
-    }
+    if (drag) return;
     const step = event.shiftKey ? 24 : 1;
     let delta: number;
     switch (event.key) {
@@ -103,14 +119,19 @@ export function HistoryTimeline({ range, now, onChange }: {
       onKeyDown={event => navigate(event, part)}
       onPointerDown={event => begin(event, part)}
       onPointerMove={event => {
-        if (drag?.pointerId === event.pointerId) setDrag({ ...drag, preview: previewAt(drag, event.clientX) });
+        if (drag?.pointerId !== event.pointerId) return;
+        const preview = previewAt(drag, event.clientX);
+        if (preview.start === start && preview.end === end) return;
+        setDrag({ ...drag, preview });
+        onPreview(preview);
       }}
       onPointerUp={event => {
         if (drag?.pointerId !== event.pointerId) return;
         commit(previewAt(drag, event.clientX));
         setDrag(null);
       }}
-      onLostPointerCapture={event => { if (drag?.pointerId === event.pointerId) setDrag(null); }} />;
+      onPointerCancel={event => { if (drag?.pointerId === event.pointerId) cancel(); }}
+      onLostPointerCapture={event => { if (drag?.pointerId === event.pointerId) cancel(); }} />;
   }
 
   return <div className="history-timeline" role="group" aria-label="浏览最近 90 天">
