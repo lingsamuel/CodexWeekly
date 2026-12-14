@@ -477,7 +477,7 @@ async function verifySessionDetails(browser) {
   await page.close();
 }
 
-const groupValues = row => row.locator('.usage-title > *, :scope > :not(.usage-title)').allTextContents();
+const groupValues = row => row.locator('.usage-title > *, :scope > :not(.usage-title, .usage-estimate), .usage-estimate > *').allTextContents();
 
 // 使用网格线的实际跨度定位，保留按下状态，以便在松手前测试预览、刷新与取消。
 async function dragChart(page, chart, from, to) {
@@ -782,19 +782,21 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
   const row = { detail: working[0], createdMs: second.startMs, firstMs: second.startMs, lastMs: second.endMs - 1,
     messages: 2, input: 600, output: 100, total: 700, cached: 300, reasoning: 60, agentTokens: 200,
     breakdown: [
-      { model: 'gpt-5', effort: 'high', messages: 1, total: 100, agentTokens: 0, incomplete: false },
-      { model: 'gpt-5', effort: 'xhigh', messages: 1, total: 400, agentTokens: 0, incomplete: false },
-      { model: 'mini', effort: null, messages: 0, total: 200, agentTokens: 200, incomplete: false },
+      { model: 'gpt-5', effort: 'high', messages: 1, total: 100, estimatedTokens: 100, estimatedQuota: .5, agentTokens: 0, incomplete: false },
+      { model: 'gpt-5', effort: 'xhigh', messages: 1, total: 400, estimatedTokens: 400, estimatedQuota: .25, agentTokens: 0, incomplete: false },
+      { model: 'mini', effort: null, messages: 0, total: 200, estimatedTokens: 200, estimatedQuota: .004, agentTokens: 200, incomplete: false },
     ] };
   const result = {
+    calibration: { samples: 8, startMs: now - 86400000, endMs: now,
+      rates: [{model: 'gpt-5', input: 2, cached: .2, output: 10, coefficient: .125}] },
     source: 'WSL · Ubuntu', quotaUsed: 1.5, quotaPartial: true, incomplete: true, unassignedTokens: 123, unknownUnassignedTokens: 77,
     sessions: [row, { ...row, detail: working[1], createdMs: second.startMs - 1, input: 900, total: 1000, messages: 0,
       breakdown: [
-        { model: null, effort: 'high', messages: 0, total: 200, agentTokens: 200, incomplete: false },
-        { model: 'gpt-5', effort: 'xhigh', messages: 0, total: 800, agentTokens: 0, incomplete: false },
+        { model: null, effort: 'high', estimatedQuota: null, estimatedTokens: 0, messages: 0, total: 200, agentTokens: 200, incomplete: false },
+        { model: 'gpt-5', effort: 'xhigh', messages: 0, total: 800, estimatedTokens: 800, estimatedQuota: .25, agentTokens: 0, incomplete: false },
       ] }],
     unknown: [{ ...row, detail: working[3], input: 1200000000, total: 1200000100,
-      breakdown: [{ model: 'gpt-5', effort: 'high', messages: 2, total: 1200000100, agentTokens: 200, incomplete: false }] }],
+      breakdown: [{ model: 'gpt-5', effort: 'high', messages: 2, total: 1200000100, agentTokens: 200, incomplete: false, estimatedQuota: null, estimatedTokens: 0 }] }],
   };
   await finish(1, result);
   await usage.getByText('WSL · Ubuntu').waitFor();
@@ -804,18 +806,30 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
   const rows = usage.locator('.usage-list > .usage-session:visible');
   assert.equal(await rows.count(), 2, '账号不明的会话单列，不合并到当前账号');
   assert.match(await rows.first().textContent(), /未命名会话.*1,000.*58\.8%/);
+  const current = usage.locator(':scope > .usage-list');
+  assert.match(await usage.locator('.usage-overview').innerText(), /≈ 1.00.*个百分点/);
+  assert.match(await usage.locator('.usage-overview').innerText(), /88.2%/);
+  await usage.getByText('估算依据').click();
+  assert.match(await usage.locator('.usage-calibration').innerText(), /8 段.*[\s\S]*0.125/);
+  await usage.getByText('估算依据').click();
+  const sort = name => current.getByRole('button', { name }).click();
+  await sort('按预估周额度排序');
+  assert.match(await rows.first().textContent(), /同步部署状态/);
+  assert.deepEqual(await current.locator('summary .usage-points').allTextContents(), ['≈ 0.75', '≈ 0.25']);
+  assert.deepEqual(await current.locator('summary .usage-quota-share').allTextContents(), ['75.1%', '24.9%']);
+  await sort('按 Token 排序');
   await rows.first().locator('summary').click();
   await rows.first().locator('dl').waitFor();
   assert.match(await rows.first().innerText(), /子代理\s*200/);
-  assert.deepEqual(await rows.first().locator('tbody tr').last().locator('th, td').allTextContents(),
-    ['未知 × high', '0', '200', '200', '11.8%'], '会话展开保留子代理模型缺失时的档位、消耗与选区占比');
+  assert.deepEqual(await rows.first().locator('tbody tr').last().locator('th, td:not(:last-child), .usage-estimate > *').allTextContents(),
+    ['未知 × high', '0', '200', '200', '11.8%', '—', '—'], '会话展开保留子代理模型缺失时的档位、消耗与选区占比');
   await usage.getByRole('button', { name: '按项目' }).click();
   assert.equal(await rows.count(), 2);
   const project = rows.first();
   const heading = project.locator(':scope > summary');
   const child = project.locator('.usage-session');
-  assert.deepEqual(await groupValues(heading), ['工作目录 · work\\overlay', '1 个会话', '0', '1,000', '58.8%']);
-  assert.deepEqual(await groupValues(rows.nth(1).locator('summary')), ['Codex', '1 个会话', '2', '700', '41.2%']);
+  assert.deepEqual(await groupValues(heading), ['工作目录 · work\\overlay', '1 个会话', '0', '1,000', '58.8%', '≈ 0.25', '24.9%']);
+  assert.deepEqual(await groupValues(rows.nth(1).locator('summary')), ['Codex', '1 个会话', '2', '700', '41.2%', '≈ 0.75', '75.1%']);
   assert.equal(await child.isVisible(), false, '按项目默认收起');
   await heading.click();
   await child.waitFor();
@@ -868,7 +882,7 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
   await waitHistory(1);
   await completeHistory(1);
   const missing = { ...row, incomplete: true, input: 0, output: 0, total: 0, reasoning: 0, cached: 0, agentTokens: 0,
-    breakdown: [{ model: null, effort: null, messages: 2, total: 0, agentTokens: 0, incomplete: true }] };
+    breakdown: [{ model: null, effort: null, messages: 2, total: 0, agentTokens: 0, incomplete: true, estimatedQuota: null, estimatedTokens: 0 }] };
   await finish(4, { ...result, sessions: [missing], unknown: [] });
   await usage.getByText('WSL · Ubuntu').waitFor();
   assert.deepEqual(await usage.locator('time').evaluateAll(times => times.map(el => Date.parse(el.dateTime))),
@@ -896,7 +910,7 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
   await usage.getByRole('button', { name: '模型 × 档位' }).click();
   const missingGroup = usage.locator('.usage-list summary');
   assert.match(await missingGroup.locator('.usage-title').textContent(), /未知 × 未知.*Token 未知/);
-  assert.deepEqual(await missingGroup.locator(':scope > :not(.usage-title)').allTextContents(), ['2', '—', '—']);
+  assert.deepEqual(await missingGroup.locator(':scope > :not(.usage-title, .usage-estimate), .usage-estimate > *').allTextContents(), ['2', '—', '—', '—', '—']);
   await page.getByRole('button', { name: '7 天' }).click();
   await usage.waitFor({ state: 'detached' });
   await waitHistory(1);
@@ -929,9 +943,13 @@ async function verifyUsageGroups(page, usage) {
   const original = await overview.innerText();
   await usage.getByRole('button', { name: '按模型' }).click();
   assert.equal(await summary.count(), 3);
-  assert.deepEqual(await groupValues(summary.first()), ['gpt-5', '2 个会话', '2', '1,300', '76.5%']);
+  assert.deepEqual(await groupValues(summary.first()), ['gpt-5', '2 个会话', '2', '1,300', '76.5%', '≈ 1.00', '99.6%']);
+  assert.equal(await summary.nth(2).locator('.usage-points').innerText(), '< 0.01');
+  await current.getByRole('button', { name: '按预估周额度排序' }).click();
+  assert.deepEqual(await summary.locator('.usage-title > span').allTextContents(), ['gpt-5', 'mini', '未知']);
+  await current.getByRole('button', { name: '按 Token 排序' }).click();
   const unknownGroup = unknown.locator('.usage-list summary');
-  assert.deepEqual(await groupValues(unknownGroup), ['gpt-5', '1 个会话', '2', '1,200,000,100', '100%'],
+  assert.deepEqual(await groupValues(unknownGroup), ['gpt-5', '1 个会话', '2', '1,200,000,100', '100%', '—', '—'],
     '账号未确认组单独计算占比');
   await unknownGroup.click();
   await unknown.locator('tbody').waitFor();
@@ -941,15 +959,16 @@ async function verifyUsageGroups(page, usage) {
   const contributions = current.locator('tbody tr');
   assert.equal(await contributions.count(), 2);
   assert.match(await contributions.first().textContent(), /未命名会话.*800.*47\.1%/);
-  assert.deepEqual(await contributions.last().locator('td').allTextContents(), ['2', '500', '0', '29.4%'],
+  assert.deepEqual(await contributions.last().locator('td:not(:last-child), .usage-estimate > *').allTextContents(), ['2', '500', '0', '29.4%', '≈ 0.75', '74.7%'],
     '跨档位只合并该模型内的贡献，分母仍为选区总量 1,700');
   for (const width of [1040, 760, 360]) {
     await page.setViewportSize({ width, height: 660 });
+    if (width === 1040) await usage.screenshot({ path: path.join(output, 'usage-estimates.png') });
     assert.ok(await usage.evaluate(el => el.scrollWidth <= el.clientWidth), `分组在 ${width}px 展开时不横向溢出`);
   }
   await usage.screenshot({ path: path.join(output, 'usage-models-narrow.png') });
   await usage.getByRole('button', { name: '按档位' }).click();
-  assert.deepEqual(await groupValues(summary.first()), ['xhigh', '2 个会话', '1', '1,200', '70.6%']);
+  assert.deepEqual(await groupValues(summary.first()), ['xhigh', '2 个会话', '1', '1,200', '70.6%', '≈ 0.50', '49.8%']);
   await summary.first().click();
   await current.locator('tbody').waitFor();
   assert.deepEqual(await current.locator('tbody .usage-share').allTextContents(), ['47.1%', '23.5%']);

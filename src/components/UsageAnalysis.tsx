@@ -1,9 +1,10 @@
 import { memo, useMemo, useState } from 'react';
 import { dateTime, percent } from '../lib/format';
 import { projectLabel, sessionTitle } from '../lib/sessionDetails';
-import type { UsageResult, UsageSession } from '../lib/types';
-import { byTokens, groupUsage, summarizeUsage, usageDimension } from '../lib/usage';
+import type { UsageResult } from '../lib/types';
+import { byUsage, groupUsage, summarizeUsage, usageDimension, type UsageSort } from '../lib/usage';
 import { Icon } from './Icon';
+import { CalibrationDetails, EstimateOverview, EstimateValues } from './UsageEstimate';
 
 export interface UsageSelection {
   startMs: number;
@@ -23,7 +24,8 @@ const views = [
   { id: 'combination', label: '模型 × 档位', column: '模型 × 档位' },
 ] as const;
 type View = typeof views[number];
-type UsageRow = UsageSession | ReturnType<typeof groupUsage>[number];
+type Summary = ReturnType<typeof summarizeUsage>;
+type UsageRow = Summary['sessions'][number] | ReturnType<typeof groupUsage>[number];
 const attribution = '消息和推理档位按本轮配置统计。Token 优先采用响应上报的模型，未上报时沿用本轮配置。消息和 Token 可能分属不同模型。';
 
 /** 记录缺失且没有可确认的消耗时，合计和子项一起显示为未知。 */
@@ -53,15 +55,15 @@ export function UsageTimes({ startMs, endMs, activity = false }: { startMs: numb
 }
 
 /** 会话展开看模型与档位，分组展开看主会话。两者都只展示该行范围内的用量。 */
-function UsageDetails({ row, total }: { row: UsageRow; total: number | null }) {
+function UsageDetails({ row, summary }: { row: UsageRow; summary: Summary }) {
   if ('sessions' in row && row.mode === 'project') {
     return <div className="usage-project">
-      {row.sessions.map(session => <UsageItem key={session.detail.id} row={session} total={total} project />)}
+      {row.sessions.map(session => <UsageItem key={session.detail.id} row={session} summary={summary} project />)}
     </div>;
   }
   const { format: rowTokens } = tokenDisplay(row);
   const grouped = 'sessions' in row;
-  const parts = grouped ? row.sessions : [...row.breakdown].sort(byTokens);
+  const parts = grouped ? row.sessions : [...row.breakdown].sort(byUsage(summary.sort));
   return <div className="usage-breakdown">
     {!grouped && <>
       <p>首末活动 <UsageTimes startMs={row.firstMs} endMs={row.lastMs} activity /></p>
@@ -76,7 +78,8 @@ function UsageDetails({ row, total }: { row: UsageRow; total: number | null }) {
     <table>
       <thead><tr>
         <th scope="col" title={attribution}>{grouped ? '会话 / 项目' : '模型 × 档位'}</th>
-        <th scope="col">用户消息</th><th scope="col">Token</th><th scope="col">含子代理</th><th scope="col">选区占比</th>
+        <th scope="col">用户消息</th><th scope="col">Token</th><th scope="col">含子代理</th><th scope="col">Token 占比</th>
+        <th scope="col"><span className="usage-estimate"><span>预估周额度（百分点）</span><span>预估占比</span></span></th>
       </tr></thead>
       <tbody>{parts.map(part => {
         const { key, name } = 'detail' in part ? { key: part.detail.id, name: sessionTitle(part.detail) }
@@ -85,14 +88,15 @@ function UsageDetails({ row, total }: { row: UsageRow; total: number | null }) {
         return <tr key={key}>
           <th scope="row">{name}{'detail' in part && <small>{projectLabel(part.detail)}</small>}{note}</th>
           <td>{count(part.messages)}</td><td>{tokens(amount)}</td><td>{format(part.agentTokens)}</td>
-          <td>{tokenShare(amount, total)}</td>
+          <td>{tokenShare(amount, summary.total)}</td>
+          <td><EstimateValues row={part} total={summary.estimatedQuota} /></td>
         </tr>;
       })}</tbody>
     </table>
   </div>;
 }
 
-function UsageItem({ row, total, project }: { row: UsageRow; total: number | null; project?: boolean }) {
+function UsageItem({ row, summary, project }: { row: UsageRow; summary: Summary; project?: boolean }) {
   const [open, setOpen] = useState(false);
   const { amount, note } = tokenDisplay(row);
   return <details className="usage-session" onToggle={event => setOpen(event.currentTarget.open)}>
@@ -105,26 +109,34 @@ function UsageItem({ row, total, project }: { row: UsageRow; total: number | nul
       </span>
       <span>{count(row.messages)}</span>
       <strong>{tokens(amount)}</strong>
-      {tokenShare(amount, total)}
+      {tokenShare(amount, summary.total)}
+      <EstimateValues row={row} total={summary.estimatedQuota} />
     </summary>
-    {open && <UsageDetails row={row} total={total} />}
+    {open && <UsageDetails row={row} summary={summary} />}
   </details>;
 }
 
-function UsageList({ sessions, total, view }: { sessions: UsageSession[]; total: number | null; view: View }) {
+function UsageList({ summary, view, onSort }: { summary: Summary; view: View; onSort?: (sort: UsageSort) => void }) {
+  const { sessions, sort } = summary;
+  const heading = (key: UsageSort, label: string) => onSort
+    ? <button aria-label={key === 'tokens' ? '按 Token 排序' : '按预估周额度排序'} aria-pressed={sort === key}
+        onClick={() => onSort(key)}>{label}<span aria-hidden="true">{sort === key ? '↓' : '↕'}</span></button>
+    : <span>{label}</span>;
   return <div className="usage-list" key={view.id}>
     <div className="usage-columns usage-labels">
-      <span>{view.column}</span><span>用户消息</span><span>Token</span><span>选区占比</span>
+      <span>{view.column}</span><span>用户消息</span>{heading('tokens', 'Token')}<span>Token 占比</span>
+      <span className="usage-estimate">{heading('quota', '预估周额度（百分点）')}<span>预估占比</span></span>
     </div>
-    {view.id === 'session' ? sessions.map(row => <UsageItem key={row.detail.id} row={row} total={total} />)
-      : groupUsage(sessions, view.id).map(group => <UsageItem key={group.key} row={group} total={total} />)}
+    {view.id === 'session' ? sessions.map(row => <UsageItem key={row.detail.id} row={row} summary={summary} />)
+      : groupUsage(sessions, view.id, sort).map(group => <UsageItem key={group.key} row={group} summary={summary} />)}
   </div>;
 }
 
 // 让图表游标独立于大量会话行，移动鼠标时无需再次排序和渲染列表。
 const UsageReport = memo(function UsageReport({ result, startMs, endMs }: { result: UsageResult; startMs: number; endMs: number }) {
   const [view, setView] = useState<View>(views[0]);
-  const current = useMemo(() => summarizeUsage(result.sessions, startMs, endMs), [result.sessions, startMs, endMs]);
+  const [sort, setSort] = useState<UsageSort>('tokens');
+  const current = useMemo(() => summarizeUsage(result.sessions, startMs, endMs, sort), [result.sessions, startMs, endMs, sort]);
   const unknown = useMemo(() => summarizeUsage(result.unknown, startMs, endMs), [result.unknown, startMs, endMs]);
   const unclassified = current.sessions.length - current.created - current.continued;
   const missing = result.incomplete && !current.sessions.length;
@@ -144,7 +156,9 @@ const UsageReport = memo(function UsageReport({ result, startMs, endMs }: { resu
       <div><span>账号周额度消耗 · 跨实例</span><strong>{result.quotaUsed === null ? '—' : <>{percent(result.quotaUsed)} <small>个百分点</small></>}</strong>
         <small>{result.quotaUsed === null ? '采样不足' : result.quotaPartial ? '仅覆盖部分时段' : '按区间采样累计'}</small>
       </div>
+      <EstimateOverview row={current} />
     </div>
+    <CalibrationDetails calibration={result.calibration} />
     {(incomplete || result.unassignedTokens > 0 || unknownUnassigned > 0) && <div className="usage-warning" role="status">
       <Icon name="info" size={14} />
       <div>{incomplete && <p>记录不完整，合计、平均值和占比仅统计可确认的用量。</p>}
@@ -159,12 +173,12 @@ const UsageReport = memo(function UsageReport({ result, startMs, endMs }: { resu
       </div>
     </div>}
     {view.id !== 'session' && view.id !== 'project' && <p className="usage-attribution">{attribution}</p>}
-    {current.sessions.length > 0 ? <UsageList sessions={current.sessions} total={current.total} view={view} />
+    {current.sessions.length > 0 ? <UsageList summary={current} onSort={setSort} view={view} />
       : <p className="usage-state" role="status">{missing ? '没有可确认的当前账号记录。' : '当前账号在所选时段没有会话活动。'}</p>}
     {unknown.sessions.length > 0 && <details className="usage-unknown">
       <summary>账号未确认 · {unknown.sessions.length} 个会话 · {tokens(unknown.total)} Token</summary>
-      <p>这些记录未计入当前账号，以下占比仅按账号未确认的 Token 计算。</p>
-      <UsageList sessions={unknown.sessions} total={unknown.total} view={view} />
+      <p>这些记录未计入当前账号，以下占比仅按账号未确认的 Token 计算，不估算周额度。</p>
+      <UsageList summary={unknown} view={view} />
     </details>}
   </>;
 });

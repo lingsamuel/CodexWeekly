@@ -38,7 +38,11 @@ export interface SessionDetail {
   projectGroupKey: string | null;
   workingDirectory: string | null;
 }
-export interface UsageBreakdown {
+export interface QuotaEstimate {
+  estimatedQuota: number | null;
+  estimatedTokens: number;
+}
+export interface UsageBreakdown extends QuotaEstimate {
   model: string | null;
   effort: string | null;
   messages: number;
@@ -62,6 +66,12 @@ export interface UsageSession {
   agentTokens: number;
 }
 export interface UsageResult {
+  calibration: {
+    samples: number;
+    startMs: number | null;
+    endMs: number | null;
+    rates: { model: string; input: number; cached: number; output: number; coefficient: number | null }[];
+  };
   source: string;
   sessions: UsageSession[];
   unknown: UsageSession[];

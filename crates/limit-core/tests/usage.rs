@@ -1,3 +1,5 @@
+#[path = "usage/estimates.rs"]
+mod estimates;
 #[path = "usage/models.rs"]
 mod models;
 

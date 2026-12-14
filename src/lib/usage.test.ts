@@ -9,7 +9,7 @@ function session(id: string, createdMs: number | null, projectGroupKey = 'web'):
     detail: { id, title: null, project: '工作区', projectGroupKey, workingDirectory: null, completionId: null },
     createdMs, firstMs: 100, lastMs: 110, messages: 1,
     input: 30, cached: 10, output: 20, reasoning: 5, agentTokens: 30, total: 50,
-    breakdown: [{ model: 'gpt-5', effort: 'high', messages: 1, total: 50, agentTokens: 30, incomplete: false }],
+    breakdown: [{ model: 'gpt-5', effort: 'high', messages: 1, total: 50, agentTokens: 30, incomplete: false, estimatedQuota: null, estimatedTokens: 0 }],
   };
 }
 
@@ -85,9 +85,9 @@ test('可确认的部分用量正常合计，完整的纯消息会话保留真�
 const switched = {
   ...session('B', 100), messages: 3,
   breakdown: [
-    { model: 'gpt-5', effort: 'high', messages: 1, total: 5, agentTokens: 0, incomplete: false },
-    { model: 'gpt-5', effort: 'xhigh', messages: 2, total: 15, agentTokens: 0, incomplete: false },
-    { model: 'mini', effort: 'high', messages: 0, total: 30, agentTokens: 30, incomplete: false },
+    { estimatedQuota: null, estimatedTokens: 0, model: 'gpt-5', effort: 'high', messages: 1, total: 5, agentTokens: 0, incomplete: false },
+    { estimatedQuota: null, estimatedTokens: 0, model: 'gpt-5', effort: 'xhigh', messages: 2, total: 15, agentTokens: 0, incomplete: false },
+    { estimatedQuota: null, estimatedTokens: 0, model: 'mini', effort: 'high', messages: 0, total: 30, agentTokens: 30, incomplete: false },
   ],
 };
 
@@ -114,7 +114,8 @@ test('项目按合计排序，同名项目单列，组内仍可展开原会话�
   assert.deepEqual(groups.map(g => [g.key, g.sessions.length, g.messages, g.total]), [
     ['web', 2, 4, 90], ['backend', 1, 1, 80],
   ]);
-  assert.deepEqual(groups[0].sessions, [switched, first]);
+  assert.equal(groups[0].mode, 'project');
+  assert.deepEqual(groups[0].sessions.map(s => s.breakdown), [switched.breakdown, first.breakdown]);
   assert.deepEqual(rows, [largest, first, switched]);
 });
 
@@ -138,8 +139,8 @@ test('模型、档位及其组合按用量降序排列，跨组会话不增加�
 
 test('未知模型与未知档位分别归组，缺失用量不抹去已确认的值或纯消息组的零消耗', () => {
   const rows = [{ ...noTokens, incomplete: true, messages: 2, breakdown: [
-    { model: null, effort: 'high', messages: 1, total: 0, agentTokens: 0, incomplete: true },
-    { model: 'gpt-5', effort: null, messages: 1, total: 0, agentTokens: 0, incomplete: false },
+    { estimatedQuota: null, estimatedTokens: 0, model: null, effort: 'high', messages: 1, total: 0, agentTokens: 0, incomplete: true },
+    { estimatedQuota: null, estimatedTokens: 0, model: 'gpt-5', effort: null, messages: 1, total: 0, agentTokens: 0, incomplete: false },
   ] }, session('B', 99)];
   assert.deepEqual(usage.groupUsage(rows, 'combination').map(g => [g.name, g.total]), [
     ['gpt-5 × high', 50], ['未知 × high', null], ['gpt-5 × 未知', 0],
@@ -150,4 +151,26 @@ test('未知模型与未知档位分别归组，缺失用量不抹去已确认�
   assert.deepEqual(usage.groupUsage(rows, 'model').map(g => [g.name, g.messages, g.total]), [
     ['gpt-5', 2, 50], ['未知', 1, null],
   ]);
+});
+
+test('预估按组合加总，跨档位只合计当前模型，额度和 Token 可分别排序，部分覆盖不补齐', () => {
+  const first = session('A', 100, 'second');
+  first.breakdown[0] = { ...first.breakdown[0], estimatedQuota: 4, estimatedTokens: 50 };
+  const mixed = { ...switched, breakdown: switched.breakdown.map((part, i) => ({
+    ...part, estimatedQuota: [1, 2, null][i], estimatedTokens: i === 2 ? 0 : part.total,
+  })) };
+  const summary = usage.summarizeUsage([mixed, first], 100, 200);
+  assert.equal(summary.estimatedQuota, 7);
+  assert.equal(summary.estimatedTokens, 70);
+  assert.deepEqual(summary.sessions.map(s => s.estimatedQuota), [3, 4]);
+  for (const mode of ['project', 'model', 'effort', 'combination'] as const) {
+    const groups = usage.groupUsage(summary.sessions, mode, 'quota');
+    assert.equal(groups.reduce((sum, g) => sum + (g.estimatedQuota ?? 0), 0), 7);
+    assert.equal(groups.reduce((sum, g) => sum + g.estimatedTokens, 0), 70);
+  }
+  const groups = usage.groupUsage(summary.sessions, 'model', 'quota');
+  assert.deepEqual(groups[0].sessions.map(s => s.estimatedQuota), [4, 3]);
+  assert.equal(groups[1].estimatedQuota, null);
+  assert.equal(usage.groupUsage(summary.sessions, 'project', 'quota')[0].key, 'second');
+  assert.equal(usage.summarizeUsage([noTokens], 100, 200).estimatedQuota, null);
 });

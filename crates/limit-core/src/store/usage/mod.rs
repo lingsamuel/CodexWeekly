@@ -1,8 +1,10 @@
+mod estimate;
 mod events;
 mod index;
 
-use super::Store;
+use super::{HistoryPoint, Store};
 use crate::activity::SessionDetail;
+pub use estimate::Calibration;
 use events::LogState;
 use rusqlite::params;
 use serde::Serialize;
@@ -38,6 +40,7 @@ pub struct UsageReport {
     pub incomplete: bool,
     pub quota_used: Option<f64>,
     pub quota_partial: bool,
+    pub calibration: Calibration,
 }
 
 #[derive(Serialize)]
@@ -67,6 +70,11 @@ pub struct UsageBreakdown {
     pub messages: i64,
     pub total: i64,
     pub agent_tokens: i64,
+    pub input: i64,
+    pub cached: i64,
+    pub output: i64,
+    pub estimated_quota: Option<f64>,
+    pub estimated_tokens: i64,
     pub incomplete: bool,
 }
 
@@ -80,18 +88,9 @@ impl Store {
         range: Range<i64>,
         cutoff: i64,
     ) -> Result<UsageReport, UsageError> {
-        let (mut logs, incomplete) = self.index_logs(home, source, cutoff)?;
-        let (quota_used, quota_partial) = self.quota_change(account, &range)?;
-        let mut report = UsageReport {
-            source: source.to_owned(),
-            sessions: Vec::new(),
-            unknown: Vec::new(),
-            unassigned_tokens: 0,
-            unknown_unassigned_tokens: 0,
-            incomplete,
-            quota_used,
-            quota_partial,
-        };
+        let (mut logs, mut incomplete) = self.index_logs(home, source, cutoff)?;
+        let history = self.history(account, 0, i64::MAX)?;
+        let (quota_used, quota_partial) = Self::quota_change(&history, &range);
         let mut statement = self.account_query("SELECT key FROM account_history")?;
         let keys = statement
             .query_map([account], |row| row.get::<_, String>(0))?
@@ -113,10 +112,27 @@ impl Store {
             .values()
             .map(|log| (log.thread.as_str(), log))
             .collect::<HashMap<_, _>>();
+        let roots = logs
+            .iter()
+            .map(|(&id, log)| (id, root_thread(log, &threads)))
+            .collect::<HashMap<_, _>>();
+        let mut samples = estimate::samples(&history, cutoff);
+        let totals = self.usage_totals(range, &logs, &roots, &mut samples, &mut incomplete)?;
+        let mut report = UsageReport {
+            source: source.to_owned(),
+            sessions: Vec::new(),
+            unknown: Vec::new(),
+            unassigned_tokens: 0,
+            unknown_unassigned_tokens: 0,
+            incomplete,
+            quota_used,
+            quota_partial,
+            calibration: Calibration::fit(samples),
+        };
         let mut groups = HashMap::new();
-        for (id, mut entry) in self.usage_totals(range, &logs, &mut report.incomplete)? {
+        for (id, mut entry) in totals {
             let origin = &logs[&id];
-            let Some(root) = root_thread(origin, &threads) else {
+            let Some(root) = roots[&id] else {
                 if origin.account.is_some() {
                     report.unassigned_tokens += entry.total;
                 } else {
@@ -127,6 +143,11 @@ impl Store {
             };
             // 账号未知的子代理不能凭父链推定账号。
             let unknown = origin.account.is_none() || root.account.is_none();
+            if !unknown {
+                for part in &mut entry.breakdown {
+                    part.estimate(&report.calibration);
+                }
+            }
             if origin.parent.is_some() {
                 entry.detail = root.detail();
                 entry.created_ms = root.created;
@@ -157,6 +178,8 @@ impl Store {
         &self,
         range: Range<i64>,
         logs: &HashMap<i64, LogState>,
+        roots: &HashMap<i64, Option<&LogState>>,
+        samples: &mut [estimate::Sample],
         incomplete: &mut bool,
     ) -> rusqlite::Result<Vec<(i64, UsageSession)>> {
         // 文件白名单已限定来源和账号。只有存在副本时才跨文件核对最早时间，
@@ -164,6 +187,12 @@ impl Store {
         // 响应与轮次配置可能分属同一会话的两个副本。先合并轮次，冲突字段留空，避免多行联接放大消耗。
         let ids = serde_json::to_string(&logs.keys().collect::<Vec<_>>())
             .expect("文件序号可编码为数字数组");
+        // 第 0 段是用户选区，其余为校准样本。共用一次账号筛选、响应去重和模型关联。
+        let ranges = std::iter::once(&range)
+            .chain(samples.iter().map(|s| &s.range))
+            .map(|r| [r.start, r.end])
+            .collect::<Vec<_>>();
+        let ranges = serde_json::to_string(&ranges).expect("毫秒范围可编码为数字数组");
         let mut stmt = self.connection.prepare(
             "WITH files AS MATERIALIZED (
                 SELECT id,json_extract(state,'$.thread') AS thread,
@@ -174,10 +203,15 @@ impl Store {
                        CASE WHEN min(t.model)=max(t.model) THEN min(t.model) END AS model,
                        CASE WHEN min(t.effort)=max(t.effort) THEN min(t.effort) END AS effort
                 FROM files f JOIN usage_turns t ON t.log_id=f.id GROUP BY f.thread,t.turn_id
+             ), intervals AS MATERIALIZED (
+                SELECT key AS bucket, json_extract(value,'$[0]') AS first_ms,
+                       json_extract(value,'$[1]') AS end_ms FROM json_each(?2)
              ), selected AS (
-                SELECT e.*,f.thread,max(e.event_key LIKE 'm:%') OVER (PARTITION BY f.thread,e.at_ms) AS has_item
-                FROM usage_events e JOIN files f ON f.id=e.log_id
-                WHERE e.at_ms>=?2 AND e.at_ms<?3 AND (f.copies=1 OR NOT EXISTS (
+                SELECT e.*, f.thread, i.bucket,
+                       max(e.event_key LIKE 'm:%') OVER (PARTITION BY i.bucket,f.thread,e.at_ms) AS has_item,
+                       e.total=e.input+e.output AND e.cached<=e.input AS has_counts
+                FROM intervals i CROSS JOIN usage_events e INDEXED BY usage_time JOIN files f ON f.id=e.log_id
+                WHERE e.at_ms>=i.first_ms AND e.at_ms<i.end_ms AND (f.copies=1 OR NOT EXISTS (
                     SELECT 1 FROM files other JOIN usage_events earlier ON earlier.log_id=other.id
                     WHERE other.thread=f.thread AND earlier.event_key=e.event_key
                       AND (earlier.at_ms,earlier.log_id)<(e.at_ms,e.log_id)
@@ -185,12 +219,12 @@ impl Store {
              )
              SELECT s.log_id, min(s.at_ms) FILTER (WHERE NOT missing),max(s.at_ms) FILTER (WHERE NOT missing),
                     sum(message),sum(total),sum(input),sum(cached),sum(output),sum(reasoning),
-                    max(max(missing)) OVER (PARTITION BY s.log_id),
-                    coalesce(s.reported_model,t.model) AS model_name,t.effort
+                    max(max(missing)) OVER (PARTITION BY s.bucket,s.log_id),
+                    coalesce(s.reported_model,t.model) AS model_name,t.effort,s.bucket
              FROM selected s LEFT JOIN turns t ON t.thread=s.thread AND t.turn_id=s.turn_id
              WHERE NOT (has_item AND event_key LIKE 'legacy:%')
-             GROUP BY s.log_id,model_name,t.effort")?;
-        let mut rows = stmt.query(params![ids, range.start, range.end])?;
+             GROUP BY s.bucket,s.log_id,model_name,t.effort,s.has_counts")?;
+        let mut rows = stmt.query(params![ids, ranges])?;
         let mut totals = Vec::new();
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
@@ -198,7 +232,13 @@ impl Store {
                 continue;
             };
             let missing: bool = row.get(9)?;
-            *incomplete |= missing;
+            let bucket = row.get::<_, u32>(12)? as usize;
+            if bucket == 0 {
+                *incomplete |= missing;
+            } else if missing {
+                samples[bucket - 1].invalidate();
+                continue;
+            }
             if let Some(first_ms) = row.get::<_, Option<i64>>(1)? {
                 // 先按实际执行会话的配置拆分，再沿父链汇总。子代理的消息在解析阶段已排除。
                 let messages = row.get(3)?;
@@ -211,7 +251,18 @@ impl Store {
                     total,
                     agent_tokens,
                     incomplete: missing,
+                    input: row.get(5)?,
+                    cached: row.get(6)?,
+                    output: row.get(7)?,
+                    estimated_quota: None,
+                    estimated_tokens: 0,
                 };
+                if bucket != 0 {
+                    let assigned = log.account.is_some()
+                        && roots[&id].is_some_and(|root| root.account.is_some());
+                    samples[bucket - 1].include(&part, assigned);
+                    continue;
+                }
                 totals.push((
                     id,
                     UsageSession {
@@ -221,9 +272,9 @@ impl Store {
                         last_ms: row.get(2)?,
                         messages,
                         total,
-                        input: row.get(5)?,
-                        cached: row.get(6)?,
-                        output: row.get(7)?,
+                        input: part.input,
+                        cached: part.cached,
+                        output: part.output,
                         reasoning: row.get(8)?,
                         agent_tokens,
                         incomplete: missing,
@@ -236,12 +287,7 @@ impl Store {
     }
 
     /// 用真实采样端点判断区间覆盖。重置或断线处重新取基准，不把相邻两段相减。
-    fn quota_change(
-        &self,
-        account: &str,
-        range: &Range<i64>,
-    ) -> rusqlite::Result<(Option<f64>, bool)> {
-        let points = self.history(account, 0, i64::MAX)?;
+    fn quota_change(points: &[HistoryPoint], range: &Range<i64>) -> (Option<f64>, bool) {
         let mut used = None;
         let mut partial = points
             .first()
@@ -265,7 +311,7 @@ impl Store {
                 *sum += (before.sample.remaining_percent - after.sample.remaining_percent).max(0.);
             }
         }
-        Ok((used, partial || used.is_none()))
+        (used, partial || used.is_none())
     }
 }
 
@@ -289,6 +335,13 @@ impl UsageSession {
             {
                 existing.messages += part.messages;
                 existing.total += part.total;
+                existing.input += part.input;
+                existing.cached += part.cached;
+                existing.output += part.output;
+                existing.estimated_tokens += part.estimated_tokens;
+                if let Some(amount) = part.estimated_quota {
+                    *existing.estimated_quota.get_or_insert(0.) += amount;
+                }
                 existing.agent_tokens += part.agent_tokens;
                 existing.incomplete |= part.incomplete;
             } else {
