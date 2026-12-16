@@ -150,6 +150,7 @@ async function verifySessionDetails(browser) {
   assert.ok(Math.abs(rotation - 360 / 7) < .01);
   const onlineRingColor = await ringStop.evaluate(stop => getComputedStyle(stop).stopColor);
   await page.screenshot({ path: path.join(output, 'overlay-quota-pace.png'), omitBackground: true });
+  await verifySplitRing(page, publish, paceQuota);
   await publish({ status: 'offline' });
   await paceStatus.getByText('同步失败', { exact: true }).waitFor();
   const failedRingColor = await ringStop.evaluate(stop => getComputedStyle(stop).stopColor);
@@ -1012,6 +1013,55 @@ async function verifyExtraReset(browser) {
   await page.close();
 }
 
+/** 单订阅同样能提供两个窗口，使用固定时钟分别核对弧段、时间指针和到期状态。 */
+async function verifySplitRing(page, publish, quota) {
+  const tray = () => page.locator('.quota-ring svg').evaluate(async svg => {
+    const { renderTrayImage } = await import('/src/lib/trayImage.ts');
+    const pixels = await renderTrayImage(svg, 70, false);
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', pixels)));
+  });
+  const weeklyTray = await tray();
+  const short = { ...quota, windowMinutes: 300, remainingPercent: 25, resetsAt: quota.recordedAt + 150 * 60 };
+  const upper = page.locator('.ring-arc--short');
+  const lower = page.locator('.ring-arc--primary');
+  const pointers = page.locator('.ring-pace-pointer');
+  const captions = page.locator('.ring-caption');
+  await publish({ codexShort: short });
+  await page.getByRole('img', { name: 'Codex 5 小时剩余 25%，7 天剩余 70%' }).waitFor();
+  assert.deepEqual(await page.locator('.ring-number').allTextContents(), ['5 小时25%', '7 天70%']);
+  assert.deepEqual(await captions.allTextContents(), ['2时29分后重置', '5天23小时后重置']);
+  assert.equal(await upper.locator('.ring-hour-tick').count(), 5);
+  assert.equal(await lower.locator('.ring-day-tick').count(), 7);
+  const angles = await pointers.evaluateAll(paths => paths.map(path => path.transform.baseVal.getItem(0).angle));
+  assert.equal(angles.length, 2);
+  assert.ok(Math.abs(angles[0]) < .02, '五小时过半，指向上弧中央');
+  assert.ok(Math.abs(angles[1] - 120) < .01, '一周过了一天，指向下弧第一天');
+  // 按表盘方向采样实际描边，上弧最后四分之一有余量，下弧从已用三成之后开始。
+  const coverage = await page.locator('.ring-value').evaluateAll(circles => circles.map(circle =>
+    [0, 60, 120, 180, 240, 300].map(angle => {
+      const point = circle.ownerSVGElement.createSVGPoint();
+      point.x = 84 + 68 * Math.sin(angle * Math.PI / 180);
+      point.y = 84 - 68 * Math.cos(angle * Math.PI / 180);
+      return circle.isPointInStroke(point.matrixTransform(circle.getCTM().inverse()));
+    })));
+  assert.deepEqual(coverage, [[false, true, false, false, false, false], [false, false, false, true, true, false]]);
+  assert.deepEqual(await tray(), weeklyTray, '双弧模式不改变周额度托盘图像');
+  await page.screenshot({ path: path.join(output, 'overlay-dual-quota.png'), omitBackground: true });
+  await publish({ status: 'offline', codexShort: { ...short, resetsAt: quota.recordedAt, remainingPercent: 0 } });
+  await page.getByText('同步失败', { exact: true }).waitFor();
+  assert.equal(await upper.locator('.ring-value, .ring-pace-pointer').count(), 0, '短窗到期且耗尽时只保留底轨');
+  assert.equal(await captions.first().textContent(), '等待新的额度窗口');
+  assert.equal(await lower.locator('.ring-pace-pointer').count(), 1);
+  await publish({ status: 'online', codexShort: { ...short, remainingPercent: 100 }, quota: { ...quota, resetsAt: null } });
+  await page.getByText('等待服务返回', { exact: true }).waitFor();
+  assert.equal(await upper.locator('.ring-pace-pointer').count(), 1);
+  assert.equal(await lower.locator('.ring-pace-pointer').count(), 0);
+  assert.equal(await page.locator('.overlay-status').textContent(), '');
+  await publish({ codexShort: null, quota });
+  await upper.waitFor({ state: 'detached' });
+  assert.equal(await pointers.count(), 1);
+}
+
 async function verifySubscriptionRotation(browser) {
   const page = await browser.newPage({ viewport: { width: 176, height: 176 }, deviceScaleFactor: 1 });
   try {
@@ -1025,6 +1075,10 @@ async function verifySubscriptionRotation(browser) {
     await agy.waitFor();
     assert.equal(await front.textContent(), 'Codex');
     await extraPointer.waitFor();
+    assert.equal(await page.locator('.ring-pace-pointer').count(), 2);
+    assert.equal(await page.locator('.ring-arc--primary .ring-extra-reset-pointer').count(), 1);
+    assert.match(await page.locator('.ring-caption').first().textContent(), /^\d+时\d+分后重置$/);
+    assert.match(await page.locator('.ring-caption').last().textContent(), /后额外重置$/);
     assert.equal(await agy.locator('.quota-badge-track').count(), 2);
     assert.equal(await grok.locator('.quota-badge-track').count(), 1);
     const agyBox = await agy.boundingBox();
@@ -1037,26 +1091,37 @@ async function verifySubscriptionRotation(browser) {
     await page.screenshot({ path: path.join(output, 'subscription-overlay-100-percent.png'), omitBackground: true });
     await agy.hover();
     await page.getByRole('tooltip').getByText(/5 小时 39%/).waitFor();
-    await page.clock.fastForward(13_000);
+    const pointerAngles = () => page.locator('.ring-pace-pointer').evaluateAll(paths => paths.map(path => path.transform.baseVal.getItem(0).angle));
+    const before = await pointerAngles();
+    await page.clock.fastForward(60_000);
     assert.equal(await front.textContent(), 'Codex', '查看角标详情时暂停轮播');
+    const after = await pointerAngles();
+    assert.ok(Math.abs(after[0] - before[0] - 168 / 300) < .02, '五小时指针按分钟推进');
+    assert.ok(Math.abs(after[1] - before[1] - 168 / 10080) < .005, '周指针保持自己的速度');
     await page.mouse.move(123, 78);
     await page.getByRole('tooltip').waitFor({ state: 'detached' });
     await page.clock.fastForward(12_100);
-    await page.getByRole('img', { name: 'Antigravity 剩余 95%' }).waitFor();
+    await page.getByRole('img', { name: 'Antigravity 5 小时剩余 39%，7 天剩余 95%' }).waitFor();
+    assert.equal(await page.locator('.ring-pace-pointer').count(), 2);
     assert.equal(await extraPointer.count(), 0);
     assert.equal(await page.locator('.quota-badge--codex .quota-badge-track').count(), 2);
     await page.clock.fastForward(12_100);
     await page.getByRole('img', { name: 'Grok 剩余 82%' }).waitFor();
     assert.equal(await extraPointer.count(), 0);
+    assert.equal(await page.locator('.ring-pace-pointer').count(), 1);
+    assert.equal(await page.locator('.ring-track').count(), 1);
     assert.equal(await page.locator('.session-badge').count(), 2);
     await page.clock.fastForward(12_100);
-    await page.getByRole('img', { name: 'Codex 剩余 73%' }).waitFor();
+    await page.getByRole('img', { name: 'Codex 5 小时剩余 61%，7 天剩余 73%' }).waitFor();
     await extraPointer.waitFor();
     await page.getByRole('button', { name: /Grok.*82%/ }).click();
     await page.getByRole('img', { name: 'Grok 剩余 82%' }).waitFor();
     assert.equal(await grok.count(), 0, '点击的品牌已从后台进入主圆环');
     assert.equal(await page.locator('.quota-badge--codex').count(), 1);
     assert.equal(await extraPointer.count(), 0, '切到其他订阅时移除 Codex 的额外重置指针');
+    await agy.click();
+    await page.getByRole('img', { name: 'Antigravity 5 小时剩余 39%，7 天剩余 95%' }).waitFor();
+    assert.equal(await page.locator('.ring-pace-pointer').count(), 2, '手动选择同样切回双指针');
   } finally {
     await page.close();
   }

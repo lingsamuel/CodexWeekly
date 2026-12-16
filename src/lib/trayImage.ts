@@ -5,17 +5,20 @@ export function trayPercent(value: number | undefined): number | undefined {
   return value === undefined || !Number.isFinite(value) ? undefined : Math.round(Math.max(0, Math.min(100, value)));
 }
 
-/** 从主圆环复制几何和渐变，仅把网页 CSS 固化为独立 SVG 的表现属性。 */
+/** 托盘只显示主窗口。移除短窗和刻度，把主弧的 100 个单位还原为从 12 点开始的整圈。 */
 export function serializeTraySvg(source: SVGSVGElement, value: number | undefined, stale: boolean): string {
   const clone = source.cloneNode(true) as SVGSVGElement;
+  clone.querySelector('.ring-arc--short')?.remove();
   clone.querySelector('.ring-window-scale')?.remove();
   clone.setAttribute('xmlns', svgNamespace);
   clone.setAttribute('width', String(TRAY_IMAGE_SIZE));
   clone.setAttribute('height', String(TRAY_IMAGE_SIZE));
   for (const className of ['ring-track', 'ring-value']) {
-    const original = source.querySelector<SVGCircleElement>(`.${className}`);
+    const original = source.querySelector<SVGCircleElement>(`.ring-arc--primary .${className}`);
     const circle = clone.querySelector<SVGCircleElement>(`.${className}`);
     if (!original || !circle) continue;
+    circle.setAttribute('pathLength', '100');
+    circle.setAttribute('transform', 'rotate(-90 84 84)');
     const style = getComputedStyle(original);
     for (const property of ['fill', 'stroke-linecap', 'stroke-linejoin']) circle.setAttribute(property, style.getPropertyValue(property));
     circle.setAttribute('stroke-width', String(Math.max(12, parseFloat(style.strokeWidth) * 2)));
