@@ -548,6 +548,31 @@ fn resumes_from_persistent_index_across_processes() {
 }
 
 #[test]
+fn legacy_messages_match_only_the_original_time_and_thread_across_copies() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let main = log(dir.path(), "main", Some("a"), None);
+    let copy = main.with_file_name("copy.jsonl");
+    fs::copy(&main, &copy).unwrap();
+    let other = log(dir.path(), "other", Some("a"), None);
+    let legacy = |ms| row(ms, "event_msg", json!({"type":"user_message"}));
+    // 副本补全了第 1 毫秒的消息，但第 2 毫秒只有选区外消息的重放。
+    append(&main, &(user(0, "before") + &legacy(1) + &legacy(2)));
+    append(&copy, &(user(1, "current") + &user(2, "before")));
+    append(&other, &legacy(1));
+    let store = Store::memory().unwrap();
+    let key = account("a").account_key;
+    let query = |start, end| {
+        let report = store
+            .usage(dir.path(), "wsl", &key, TODAY + start..TODAY + end, 0)
+            .unwrap();
+        report.sessions.iter().map(|s| s.messages).sum::<i64>()
+    };
+    assert_eq!(query(1, 2), 2);
+    assert_eq!(query(2, 3), 1);
+    assert_eq!(query(0, 3), 4);
+}
+
+#[test]
 fn repeated_responses_in_different_files_belong_to_exactly_one_interval() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let path = log(dir.path(), "same", Some("a"), None);

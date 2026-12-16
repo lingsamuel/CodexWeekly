@@ -69,12 +69,22 @@ impl CodexSource {
         }
     }
 
-    /// 先让现有桥接恢复所选发行版的环境，再用该发行版的文件共享读取日志。
-    /// 目录始终来自后端解析的实例，前端只能提交选区时间。
-    pub(crate) async fn usage_home(&self) -> Result<PathBuf, String> {
+    /// 目录只来自当前实例的 daemon 或桥接。前端只能提交选区时间。
+    pub(crate) async fn usage_home(&self, daemon_home: Option<String>) -> Result<PathBuf, String> {
         let Self::Wsl { distro, .. } = self else {
             return windows_codex_home();
         };
+        let home = match daemon_home.filter(|path| path.starts_with('/')) {
+            Some(home) => home,
+            None => self.wsl_usage_home(distro).await?,
+        };
+        Ok(PathBuf::from(format!(
+            r"\\wsl.localhost\{distro}{}",
+            home.replace('/', "\\")
+        )))
+    }
+
+    async fn wsl_usage_home(&self, distro: &str) -> Result<String, String> {
         let output = tokio::time::timeout(
             Duration::from_secs(12),
             wsl_bridge(distro)
@@ -86,14 +96,10 @@ impl CodexSource {
         .await
         .map_err(|_| "读取 WSL 会话目录超时。")?
         .map_err(|_| self.launch_error())?;
-        let home = serde_json::from_slice::<String>(&output.stdout)
+        serde_json::from_slice::<String>(&output.stdout)
             .ok()
             .filter(|s| output.status.success() && s.starts_with('/'))
-            .ok_or("无法定位所选 WSL 实例的 Codex 目录。")?;
-        Ok(PathBuf::from(format!(
-            r"\\wsl.localhost\{distro}{}",
-            home.replace('/', "\\")
-        )))
+            .ok_or_else(|| "无法定位所选 WSL 实例的 Codex 目录。".into())
     }
 
     pub async fn app_server(&self, mode: AppServerMode) -> Result<Command, String> {

@@ -31,7 +31,9 @@ pub async fn get_usage(
             data.quota.as_ref().ok_or(changed)?.account_key.clone(),
         )
     };
-    let home = source.usage_home().await?;
+    let home = source
+        .usage_home(state.daemon.codex_home(source_revision))
+        .await?;
     let key = source.cache_key().to_owned();
     let db = app
         .path()

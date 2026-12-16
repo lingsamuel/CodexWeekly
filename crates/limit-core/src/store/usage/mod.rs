@@ -193,6 +193,8 @@ impl Store {
             .map(|r| [r.start, r.end])
             .collect::<Vec<_>>();
         let ranges = serde_json::to_string(&ranges).expect("毫秒范围可编码为数字数组");
+        // 只有无标识的旧消息才需要核对同毫秒的正式消息。让 SQLite 展开 selected，
+        // 按时间索引查找去重后的事件，避免为全部响应排序或生成中间表。
         let mut stmt = self.connection.prepare(
             "WITH files AS MATERIALIZED (
                 SELECT id,json_extract(state,'$.thread') AS thread,
@@ -206,9 +208,8 @@ impl Store {
              ), intervals AS MATERIALIZED (
                 SELECT key AS bucket, json_extract(value,'$[0]') AS first_ms,
                        json_extract(value,'$[1]') AS end_ms FROM json_each(?2)
-             ), selected AS (
+             ), selected AS NOT MATERIALIZED (
                 SELECT e.*, f.thread, i.bucket,
-                       max(e.event_key LIKE 'm:%') OVER (PARTITION BY i.bucket,f.thread,e.at_ms) AS has_item,
                        e.total=e.input+e.output AND e.cached<=e.input AS has_counts
                 FROM intervals i CROSS JOIN usage_events e INDEXED BY usage_time JOIN files f ON f.id=e.log_id
                 WHERE e.at_ms>=i.first_ms AND e.at_ms<i.end_ms AND (f.copies=1 OR NOT EXISTS (
@@ -222,7 +223,10 @@ impl Store {
                     max(max(missing)) OVER (PARTITION BY s.bucket,s.log_id),
                     coalesce(s.reported_model,t.model) AS model_name,t.effort,s.bucket
              FROM selected s LEFT JOIN turns t ON t.thread=s.thread AND t.turn_id=s.turn_id
-             WHERE NOT (has_item AND event_key LIKE 'legacy:%')
+             WHERE s.event_key NOT LIKE 'legacy:%' OR NOT EXISTS (
+                 SELECT 1 FROM selected m WHERE m.at_ms=s.at_ms AND m.thread=s.thread
+                   AND m.bucket=s.bucket AND m.event_key LIKE 'm:%'
+             )
              GROUP BY s.bucket,s.log_id,model_name,t.effort,s.has_counts")?;
         let mut rows = stmt.query(params![ids, ranges])?;
         let mut totals = Vec::new();

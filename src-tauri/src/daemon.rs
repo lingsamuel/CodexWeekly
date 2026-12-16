@@ -1,7 +1,10 @@
 use crate::source::{AppServerMode, CodexSource};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 use tokio::{
     io::Join,
     process::{Child, ChildStdin, ChildStdout},
@@ -12,6 +15,8 @@ use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
 #[derive(Default)]
 pub(crate) struct Daemon {
     connection: Mutex<ConnectionSlot>,
+    // RPC 会暂时取走 client 并持有连接锁。目录单独读取，连接取消或断开时弱引用随即失效。
+    home: std::sync::Mutex<Option<(u64, Weak<str>)>>,
 }
 
 #[derive(Default)]
@@ -31,6 +36,16 @@ impl ConnectionSlot {
 }
 
 impl Daemon {
+    /// 仅复用当前来源连接的初始化结果，不等待正在执行的额度或会话请求。
+    pub(crate) fn codex_home(&self, revision: u64) -> Option<String> {
+        let home = self.home.lock().ok()?;
+        let (generation, path) = home.as_ref()?;
+        if *generation != revision {
+            return None;
+        }
+        Some(path.upgrade()?.to_string())
+    }
+
     pub(crate) async fn close(&self) {
         let mut connection = self.connection.lock().await;
         connection.closed = true;
@@ -58,7 +73,16 @@ impl Daemon {
         // 取消时释放可能只写入部分帧的代理，完整的 RPC 错误则允许其他查询继续复用连接。
         let mut client = match connection.client.take() {
             Some(client) => client,
-            None => DaemonClient::connect(source).await?,
+            None => {
+                let client = DaemonClient::connect(source).await?;
+                if let Ok(mut home) = self.home.lock() {
+                    *home = client
+                        .codex_home
+                        .as_ref()
+                        .map(|path| (revision, Arc::downgrade(path)));
+                }
+                client
+            }
         };
         let result = client.rpc(request).await?;
         connection.client = Some(client);
@@ -70,6 +94,7 @@ struct DaemonClient {
     socket: WebSocketStream<Join<ChildStdout, ChildStdin>>,
     _process: Child,
     request_id: u64,
+    codex_home: Option<Arc<str>>,
 }
 
 impl DaemonClient {
@@ -92,8 +117,9 @@ impl DaemonClient {
             socket,
             _process: process,
             request_id: 0,
+            codex_home: None,
         };
-        client
+        let initialized = client
             .rpc(json!({
                 "method": "initialize",
                 "params": {
@@ -107,6 +133,7 @@ impl DaemonClient {
             }))
             .await?
             .ok_or("Codex daemon 拒绝初始化。")?;
+        client.codex_home = initialized["codexHome"].as_str().map(Arc::from);
         client
             .socket
             .send(Message::Text(
@@ -162,4 +189,32 @@ impl DaemonClient {
         .await
         .map_err(|_| "读取 Codex daemon 超时。".to_string())?
     }
+}
+
+#[tokio::test]
+#[ignore = "需要默认 WSL 发行版已有可连接的 Codex daemon"]
+async fn wsl_home_tracks_the_live_connection_even_during_rpc() {
+    let source = CodexSource::resolve_wsl("").unwrap();
+    let daemon = Daemon::default();
+    daemon
+        .rpc(
+            &source,
+            1,
+            json!({"method":"project/list","params":{"limit":1}}),
+        )
+        .await
+        .unwrap();
+    let home = daemon.codex_home(1).unwrap();
+    assert!(home.starts_with('/'));
+    assert!(daemon.codex_home(2).is_none());
+    {
+        // 额度请求发送后到收到结果前，代理连接已从槽中取出，统计不能因此重启 shell。
+        let mut connection = daemon.connection.lock().await;
+        let client = connection.client.take().unwrap();
+        assert_eq!(daemon.codex_home(1).as_deref(), Some(home.as_str()));
+        connection.client = Some(client);
+    }
+    daemon.discard_before(2).await;
+    assert!(daemon.codex_home(1).is_none());
+    assert!(daemon.codex_home(2).is_none());
 }
