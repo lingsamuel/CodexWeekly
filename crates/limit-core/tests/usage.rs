@@ -2,6 +2,8 @@
 mod estimates;
 #[path = "usage/models.rs"]
 mod models;
+#[path = "usage/resume.rs"]
+mod resume;
 
 use limit_core::{
     quota::{parse_quota, ParsedQuota},

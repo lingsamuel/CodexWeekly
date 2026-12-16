@@ -41,6 +41,7 @@ export function CalibrationDetails({ calibration }: { calibration: UsageResult['
     <p>本账号与实例有 {samples} 段可用样本{startMs != null && endMs != null &&
       `（${dateTime(startMs / 1000, true)} 至 ${dateTime(endMs / 1000, true)}）`}。选区变化不会重新分摊账号消耗。</p>
     <p>按每百万 Token 的美元单价分别计算非缓存输入、缓存输入和输出，再乘以对应系数得到周额度百分点。推理已含在输出中。</p>
+    <p>WSL 中使用 Pro 的 Codex CLI 主会话，连续使用同一 6.2 Sol 或 Astra 和相同档位时，续聊首笔可复用的旧输入按缓存价估算。已报告的缓存只算一次，命中率仍按原始记录显示。</p>
     <table>
       <thead><tr><th>模型</th><th>非缓存输入</th><th>缓存</th><th>输出</th><th>换算系数</th></tr></thead>
       <tbody>{rates.map(rate => <tr key={rate.model}>

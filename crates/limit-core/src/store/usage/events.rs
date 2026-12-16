@@ -1,3 +1,4 @@
+use super::resume::{Resume, Signal};
 use crate::{activity::SessionDetail, quota::hash_account_id};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
@@ -19,19 +20,33 @@ pub(super) struct LogState {
     previous: Option<i64>,
     // 旧协议的消息和累计快照只有轮次边界，没有自己的 turn_id。
     active_turn: Option<String>,
+    pub resume: Option<Resume>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 pub(super) struct Tokens {
     pub total_tokens: i64,
     #[serde(default)]
     pub input_tokens: i64,
     #[serde(default)]
-    pub cached_input_tokens: i64,
+    pub cached_input_tokens: Option<i64>,
     #[serde(default)]
-    pub output_tokens: i64,
+    pub output_tokens: Option<i64>,
     #[serde(default)]
     pub reasoning_output_tokens: i64,
+}
+
+impl Tokens {
+    // 缺报缓存量与明确报告零命中不能混为一谈。
+    pub fn complete(&self) -> bool {
+        self.input_tokens > 0
+            && self.output_tokens.is_some_and(|output| {
+                output >= 0 && self.input_tokens.checked_add(output) == Some(self.total_tokens)
+            })
+            && self
+                .cached_input_tokens
+                .is_some_and(|cached| (0..=self.input_tokens).contains(&cached))
+    }
 }
 
 // 轮次配置与计量事件独立入库。配置可能晚于响应写入，也可能在上次分析时就已读到。
@@ -43,6 +58,7 @@ pub(super) enum LogEntry {
         effort: Option<String>,
     },
     Activity(Event),
+    Boundary(i64, Signal),
 }
 
 pub(super) struct Event {
@@ -82,6 +98,8 @@ struct Payload<'a> {
     #[serde(borrow)]
     item: Option<Item<'a>>,
     info: Option<Counts>,
+    #[serde(default)]
+    rate_limits: Value,
 }
 
 #[derive(Deserialize)]
@@ -112,7 +130,7 @@ fn millis(time: &str) -> Option<i64> {
 }
 
 impl LogState {
-    pub fn header(line: &[u8]) -> Option<Self> {
+    pub fn header(line: &[u8], source_key: &str) -> Option<Self> {
         let record: Value = serde_json::from_slice(line).ok()?;
         if record["type"] != "session_meta" {
             return None;
@@ -133,18 +151,28 @@ impl LogState {
                 source.as_str(),
                 Some("cli" | "vscode" | "appServer" | "app_server")
             );
+        let forked = meta["forked_from_id"].is_string();
+        let account = meta["creator_account_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(hash_account_id);
+        // 本机来源使用固定键 windows，WSL 来源使用发行版 ID。
+        let resume = (source_key != "windows"
+            && account.is_some()
+            && !forked
+            && parent.is_none()
+            && meta["originator"] == "codex-tui")
+            .then(Resume::default);
         let detail = SessionDetail::from_directory(thread.clone(), meta["cwd"].as_str());
         Some(Self {
             thread,
-            account: meta["creator_account_id"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(hash_account_id),
+            account,
             parent,
             created: meta["timestamp"].as_str().and_then(millis),
             directory: detail.working_directory,
             group: detail.project_group_key,
-            forked: meta["forked_from_id"].is_string(),
+            forked,
+            resume,
             included,
             last_ms: None,
             has_responses: false,
@@ -193,7 +221,7 @@ impl LogState {
         let is_response = row.kind == "token_usage_record";
         if !matches!(
             row.kind,
-            "turn_context" | "event_msg" | "token_usage_record"
+            "turn_context" | "event_msg" | "token_usage_record" | "compacted"
         ) || p.thread_id.is_some_and(|id| id != self.thread)
         {
             return Ok(None);
@@ -201,6 +229,9 @@ impl LogState {
         let time = millis(row.timestamp).ok_or(())?;
         if self.forked && self.created.is_some_and(|created| time < created) {
             return Ok(None);
+        }
+        if row.kind == "compacted" || p.kind == Some("context_compacted") {
+            return Ok(Some(LogEntry::Boundary(time, Signal::Compacted)));
         }
         if row.kind == "turn_context" {
             let Some(id) = label(p.turn_id.as_str()) else {
@@ -224,7 +255,10 @@ impl LogState {
             match p.kind {
                 Some("task_started") => {
                     self.active_turn = label(p.turn_id.as_str());
-                    return Ok(None);
+                    return Ok(Some(LogEntry::Boundary(
+                        time,
+                        Signal::Start(self.active_turn.clone()),
+                    )));
                 }
                 Some("task_complete" | "turn_aborted") => {
                     if p.turn_id.as_str().is_none()
@@ -232,7 +266,15 @@ impl LogState {
                     {
                         self.active_turn = None;
                     }
-                    return Ok(None);
+                    let signal = if p.kind == Some("task_complete") {
+                        Signal::Complete(label(p.turn_id.as_str()))
+                    } else {
+                        Signal::Break
+                    };
+                    return Ok(Some(LogEntry::Boundary(time, signal)));
+                }
+                Some("thread_rolled_back") => {
+                    return Ok(Some(LogEntry::Boundary(time, Signal::Break)))
                 }
                 Some("item_completed") if self.parent.is_none() => {
                     let item = p.item.ok_or(())?;
@@ -262,11 +304,19 @@ impl LogState {
                     }
                     (format!("l:{time}:{total}"), Some(last))
                 }
+                Some("token_count") if self.resume.is_some() => {
+                    let snapshot = if p.rate_limits["plan_type"] == "pro" {
+                        p.info.and_then(|info| info.last_token_usage)
+                    } else {
+                        None
+                    };
+                    return Ok(Some(LogEntry::Boundary(time, Signal::Snapshot(snapshot))));
+                }
                 _ => return Ok(None),
             }
         };
         if usage.as_ref().is_some_and(|usage| usage.total_tokens <= 0) {
-            return Ok(None);
+            return Ok(Some(LogEntry::Boundary(time, Signal::Break)));
         }
         let turn = match p.kind {
             Some("user_message" | "token_count") => {

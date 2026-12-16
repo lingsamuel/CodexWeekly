@@ -23,34 +23,50 @@ struct Checkpoint {
 impl Store {
     pub(in crate::store) fn initialize_usage(&self) -> rusqlite::Result<()> {
         let db = &self.connection;
-        if db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? >= 2 {
+        let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+        if version >= 3 {
             return Ok(());
         }
         let tx = db.unchecked_transaction()?;
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS usage_logs (
+                    id INTEGER PRIMARY KEY, source_key TEXT NOT NULL, filename TEXT NOT NULL,
+                    modified INTEGER NOT NULL, position INTEGER NOT NULL, guard BLOB NOT NULL,
+                    state TEXT NOT NULL, UNIQUE(source_key,filename)
+                 );
+                 CREATE TABLE IF NOT EXISTS usage_events (
+                    log_id INTEGER NOT NULL, event_key TEXT NOT NULL, at_ms INTEGER NOT NULL,
+                    message INTEGER NOT NULL, missing INTEGER NOT NULL, total INTEGER NOT NULL, input INTEGER NOT NULL,
+                    cached INTEGER NOT NULL, output INTEGER NOT NULL, reasoning INTEGER NOT NULL,
+                    PRIMARY KEY(log_id,event_key)
+                 ) WITHOUT ROWID;
+                 CREATE INDEX IF NOT EXISTS usage_time ON usage_events(at_ms);
+                 ALTER TABLE usage_events ADD COLUMN turn_id TEXT;
+                 ALTER TABLE usage_events ADD COLUMN reported_model TEXT;
+                 CREATE TABLE usage_turns (
+                    log_id INTEGER NOT NULL, turn_id TEXT NOT NULL, at_ms INTEGER NOT NULL,
+                    model TEXT, effort TEXT, PRIMARY KEY(log_id,turn_id)
+                 ) WITHOUT ROWID;
+                 CREATE INDEX usage_turn_time ON usage_turns(at_ms);",
+            )?;
+        }
         tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS usage_logs (
-                id INTEGER PRIMARY KEY, source_key TEXT NOT NULL, filename TEXT NOT NULL,
-                modified INTEGER NOT NULL, position INTEGER NOT NULL, guard BLOB NOT NULL,
-                state TEXT NOT NULL, UNIQUE(source_key,filename)
+            "CREATE TABLE usage_boundaries(
+                id INTEGER PRIMARY KEY, log_id INTEGER NOT NULL, at_ms INTEGER NOT NULL,
+                kind TEXT NOT NULL, event_key TEXT
              );
-             CREATE TABLE IF NOT EXISTS usage_events (
-                log_id INTEGER NOT NULL, event_key TEXT NOT NULL, at_ms INTEGER NOT NULL,
-                message INTEGER NOT NULL, missing INTEGER NOT NULL, total INTEGER NOT NULL, input INTEGER NOT NULL,
-                cached INTEGER NOT NULL, output INTEGER NOT NULL, reasoning INTEGER NOT NULL,
-                PRIMARY KEY(log_id,event_key)
-             ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS usage_time ON usage_events(at_ms);
-             ALTER TABLE usage_events ADD COLUMN turn_id TEXT;
-             ALTER TABLE usage_events ADD COLUMN reported_model TEXT;
-             CREATE TABLE usage_turns (
-                log_id INTEGER NOT NULL, turn_id TEXT NOT NULL, at_ms INTEGER NOT NULL,
-                model TEXT, effort TEXT, PRIMARY KEY(log_id,turn_id)
-             ) WITHOUT ROWID;
-             CREATE INDEX usage_turn_time ON usage_turns(at_ms);",
+             CREATE INDEX usage_boundary_log ON usage_boundaries(log_id);",
         )?;
-        // 0.1.25 没有轮次字段。只使旧断点失效，按来源在下次选区查询时逐文件原子替换。
-        tx.execute("UPDATE usage_logs SET position=0", [])?;
-        tx.pragma_update(None, "user_version", 2)?;
+        // 旧断点没有轮次边界。0.1.25 还要补模型，之后的版本只需回读可能参与续聊的主线程。
+        tx.execute(
+            "UPDATE usage_logs SET position=0 WHERE ?1<2 OR (
+                source_key!='windows' AND json_extract(state,'$.account') IS NOT NULL AND
+                json_extract(state,'$.parent') IS NULL AND NOT json_extract(state,'$.forked')
+            )",
+            [version],
+        )?;
+        tx.pragma_update(None, "user_version", 3)?;
         tx.commit()
     }
 
@@ -112,9 +128,9 @@ impl Store {
                     previous => previous,
                 };
                 // 先独立读完增量再开短事务，避免跨文件 I/O 阻塞其他额度采集。
-                match read_changes(&path, checkpoint, modified, meta.len(), cutoff) {
-                    Ok((next, events, replace)) => {
-                        let id = self.write_log(source, &name, &next, events, replace)?;
+                match read_changes(&path, source, checkpoint, modified, meta.len(), cutoff) {
+                    Ok((mut next, events, replace)) => {
+                        let id = self.write_log(source, &name, &mut next, events, replace)?;
                         active.insert(id, next.state);
                     }
                     Err(_) => incomplete = true,
@@ -178,7 +194,7 @@ impl Store {
         &self,
         source: &str,
         name: &str,
-        next: &Checkpoint,
+        next: &mut Checkpoint,
         events: Vec<LogEntry>,
         replace: bool,
     ) -> Result<i64, UsageError> {
@@ -193,6 +209,9 @@ impl Store {
             clear_log(&tx, id)?;
         }
         {
+            let mut boundary = tx.prepare_cached(
+                "INSERT INTO usage_boundaries(log_id,at_ms,kind,event_key) VALUES(?1,?2,?3,?4)",
+            )?;
             let mut insert = tx.prepare_cached(
                 "INSERT INTO usage_events(log_id,event_key,at_ms,message,missing,total,input,cached,output,reasoning,turn_id,reported_model)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(log_id,event_key) DO NOTHING")?;
@@ -212,10 +231,18 @@ impl Store {
                         turn.execute(params![id, turn_id, time, model, effort])?;
                         continue;
                     }
+                    LogEntry::Boundary(time, signal) => {
+                        if let Some((kind, key)) =
+                            next.state.resume.as_mut().and_then(|r| r.signal(signal))
+                        {
+                            boundary.execute(params![id, time, kind, key])?;
+                        }
+                        continue;
+                    }
                     LogEntry::Activity(e) => e,
                 };
-                let token = e.usage;
-                insert.execute(params![
+                let token = &e.usage;
+                let added = insert.execute(params![
                     id,
                     e.key,
                     e.time,
@@ -223,13 +250,23 @@ impl Store {
                     e.missing,
                     token.total_tokens,
                     token.input_tokens,
-                    token.cached_input_tokens,
-                    token.output_tokens,
+                    token.cached_input_tokens.unwrap_or_default(),
+                    token.output_tokens.unwrap_or_default(),
                     token.reasoning_output_tokens,
                     e.turn,
                     e.reported_model
                 ])?;
+                if added != 0 && next.state.resume.as_mut().is_some_and(|r| !r.observe(&e)) {
+                    boundary.execute(params![id, e.time, "break", None::<String>])?;
+                }
             }
+        }
+        // 写入成功的响应才推进首末记录。与文件断点同一事务提交。
+        if next.state.resume.is_some() {
+            tx.execute(
+                "UPDATE usage_logs SET state=?1 WHERE id=?2",
+                params![serde_json::to_string(&next.state)?, id],
+            )?;
         }
         tx.commit()?;
         Ok(id)
@@ -237,6 +274,7 @@ impl Store {
 }
 
 fn clear_log(tx: &rusqlite::Transaction<'_>, id: i64) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM usage_boundaries WHERE log_id=?1", [id])?;
     tx.execute("DELETE FROM usage_events WHERE log_id=?1", [id])?;
     tx.execute("DELETE FROM usage_turns WHERE log_id=?1", [id])?;
     Ok(())
@@ -253,6 +291,7 @@ fn guard(file: &mut File, position: u64) -> io::Result<Vec<u8>> {
 
 fn read_changes(
     path: &Path,
+    source: &str,
     previous: Option<Checkpoint>,
     modified: i64,
     len: u64,
@@ -282,12 +321,16 @@ fn read_changes(
         if let Some(meta) = state.as_mut() {
             // 跨过保留期边界的轮次仍可能在选区内产生消耗，先保留上下文。
             if let Some(entry) = meta.entry(&line, position) {
-                if !matches!(&entry, LogEntry::Activity(event) if event.time<cutoff) {
+                if match &entry {
+                    LogEntry::Activity(event) => event.time >= cutoff,
+                    LogEntry::Boundary(time, _) => *time >= cutoff && meta.resume.is_some(),
+                    LogEntry::Turn { .. } => true,
+                } {
                     events.push(entry);
                 }
             }
         } else {
-            let header = LogState::header(&line).ok_or(io::ErrorKind::InvalidData)?;
+            let header = LogState::header(&line, source).ok_or(io::ErrorKind::InvalidData)?;
             // 很早停止写入的父会话仍可能被近期子代理引用，保留归属信息即可。
             let skip = !header.included || modified / 1_000_000 < cutoff;
             state = Some(header);

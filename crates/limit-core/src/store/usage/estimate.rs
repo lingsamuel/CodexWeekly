@@ -48,8 +48,14 @@ const ASTRA_63_ALLOWANCE: f64 = 3.;
 impl UsageBreakdown {
     // 旧日志可能只有 total。此时保留原始计数，不能把未上报的分项作为免费用量。
     fn weight(&self, rate: &Rate) -> f64 {
-        ((self.input - self.cached) as f64 * rate.input
-            + self.cached as f64 * rate.cached
+        // 仅在已有验证的模型上推断续聊优惠。校准和选区走同一公式，报告缓存仍原样展示。
+        let cached = if rate.model == SOL.model || rate.model == ASTRA.model {
+            self.cached + self.resumed
+        } else {
+            self.cached
+        };
+        ((self.input - cached) as f64 * rate.input
+            + cached as f64 * rate.cached
             + self.output as f64 * rate.output)
             / 1e6
     }

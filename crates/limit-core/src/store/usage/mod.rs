@@ -1,6 +1,7 @@
 mod estimate;
 mod events;
 mod index;
+mod resume;
 
 use super::{HistoryPoint, Store};
 use crate::activity::SessionDetail;
@@ -73,6 +74,8 @@ pub struct UsageBreakdown {
     pub input: i64,
     pub cached: i64,
     pub output: i64,
+    #[serde(skip)]
+    resumed: i64,
     pub estimated_quota: Option<f64>,
     pub estimated_tokens: i64,
     pub incomplete: bool,
@@ -195,16 +198,46 @@ impl Store {
         let ranges = serde_json::to_string(&ranges).expect("毫秒范围可编码为数字数组");
         // 只有无标识的旧消息才需要核对同毫秒的正式消息。让 SQLite 展开 selected，
         // 按时间索引查找去重后的事件，避免为全部响应排序或生成中间表。
+        // 只对轮次边界排序，不能按选区截断。首响应必须紧接同一日志的开始，
+        // 上轮结束可来自同线程的另一文件，跨文件同毫秒无法确定先后时跳过。
+        // 从去重后的首响应按主键找两条边界，避免 SQLite 先扫描所有轮次结束再逐一匹配开始。
         let mut stmt = self.connection.prepare(
             "WITH files AS MATERIALIZED (
                 SELECT id,json_extract(state,'$.thread') AS thread,
-                       count(*) OVER (PARTITION BY json_extract(state,'$.thread')) AS copies
+                       count(*) OVER thread_files AS copies,
+                       min(json_type(state,'$.resume') IS 'object') OVER thread_files AS tracked
                 FROM usage_logs WHERE id IN (SELECT value FROM json_each(?1))
+                WINDOW thread_files AS (PARTITION BY json_extract(state,'$.thread'))
              ), turns AS MATERIALIZED (
                 SELECT f.thread,t.turn_id,
                        CASE WHEN min(t.model)=max(t.model) THEN min(t.model) END AS model,
                        CASE WHEN min(t.effort)=max(t.effort) THEN min(t.effort) END AS effort
                 FROM files f JOIN usage_turns t ON t.log_id=f.id GROUP BY f.thread,t.turn_id
+             ), markers AS (
+                SELECT f.thread,b.*,
+                       row_number() OVER (PARTITION BY f.thread,b.kind,b.event_key
+                                          ORDER BY b.at_ms,b.log_id,b.id) AS occurrence
+                FROM usage_boundaries b JOIN files f ON f.id=b.log_id WHERE f.tracked
+             ), boundaries AS (
+                SELECT thread,log_id,event_key,kind,at_ms,
+                       lag(id) OVER seq AS start_id,lag(id,2) OVER seq AS prev_id
+                FROM markers WHERE occurrence=1 OR kind='break'
+                WINDOW seq AS (PARTITION BY thread ORDER BY at_ms,id)
+             ), resumed AS MATERIALIZED (
+                SELECT b.log_id,b.event_key,p.input-e.cached AS extra
+                FROM boundaries b
+                CROSS JOIN usage_boundaries start ON start.id=b.start_id AND start.kind='start'
+                CROSS JOIN usage_boundaries prev ON prev.id=b.prev_id AND prev.kind='complete'
+                CROSS JOIN usage_events p ON p.log_id=prev.log_id AND p.event_key=prev.event_key
+                CROSS JOIN usage_events e ON e.log_id=b.log_id AND e.event_key=b.event_key
+                CROSS JOIN turns pt ON pt.thread=b.thread AND pt.turn_id=p.turn_id
+                CROSS JOIN turns et ON et.thread=b.thread AND et.turn_id=e.turn_id
+                WHERE b.kind='first' AND start.event_key=e.turn_id
+                  AND b.log_id=start.log_id AND (prev.log_id=b.log_id OR prev.at_ms<start.at_ms)
+                  AND p.at_ms<=prev.at_ms AND e.at_ms BETWEEN start.at_ms AND b.at_ms
+                  AND e.at_ms>=?3 AND p.turn_id!=e.turn_id AND p.input<=e.input AND p.input>e.cached
+                  AND coalesce(p.reported_model,pt.model)=coalesce(e.reported_model,et.model)
+                  AND pt.effort=et.effort
              ), intervals AS MATERIALIZED (
                 SELECT key AS bucket, json_extract(value,'$[0]') AS first_ms,
                        json_extract(value,'$[1]') AS end_ms FROM json_each(?2)
@@ -221,14 +254,16 @@ impl Store {
              SELECT s.log_id, min(s.at_ms) FILTER (WHERE NOT missing),max(s.at_ms) FILTER (WHERE NOT missing),
                     sum(message),sum(total),sum(input),sum(cached),sum(output),sum(reasoning),
                     max(max(missing)) OVER (PARTITION BY s.bucket,s.log_id),
-                    coalesce(s.reported_model,t.model) AS model_name,t.effort,s.bucket
+                    coalesce(s.reported_model,t.model) AS model_name,t.effort,s.bucket,
+                    coalesce(sum(r.extra),0)
              FROM selected s LEFT JOIN turns t ON t.thread=s.thread AND t.turn_id=s.turn_id
+             LEFT JOIN resumed r ON r.log_id=s.log_id AND r.event_key=s.event_key
              WHERE s.event_key NOT LIKE 'legacy:%' OR NOT EXISTS (
                  SELECT 1 FROM selected m WHERE m.at_ms=s.at_ms AND m.thread=s.thread
                    AND m.bucket=s.bucket AND m.event_key LIKE 'm:%'
              )
              GROUP BY s.bucket,s.log_id,model_name,t.effort,s.has_counts")?;
-        let mut rows = stmt.query(params![ids, ranges])?;
+        let mut rows = stmt.query(params![ids, ranges, resume::ANNOUNCED_MS])?;
         let mut totals = Vec::new();
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
@@ -258,6 +293,7 @@ impl Store {
                     input: row.get(5)?,
                     cached: row.get(6)?,
                     output: row.get(7)?,
+                    resumed: row.get(13)?,
                     estimated_quota: None,
                     estimated_tokens: 0,
                 };
@@ -341,6 +377,7 @@ impl UsageSession {
                 existing.total += part.total;
                 existing.input += part.input;
                 existing.cached += part.cached;
+                existing.resumed += part.resumed;
                 existing.output += part.output;
                 existing.estimated_tokens += part.estimated_tokens;
                 if let Some(amount) = part.estimated_quota {
