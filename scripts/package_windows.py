@@ -9,13 +9,18 @@ import tomllib
 import zipfile
 
 
+def portable_archive(root):
+    """构建和原位安装使用同一个工作区版本，避免误选历史包。"""
+    version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    return root / "artifacts" / f"CodexWeekly-{version}-windows-x64.zip", version
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", default="x86_64-pc-windows-gnu")
     args = parser.parse_args()
     root = pathlib.Path(__file__).resolve().parents[1]
-    version = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-    release_name = f"CodexWeekly-{version}-windows-x64"
+    archive, _ = portable_archive(root)
     destination = root / "artifacts" / "CodexWeekly-windows-x64"
     if destination.exists():
         shutil.rmtree(destination)
@@ -52,7 +57,6 @@ def main():
                 shutil.copy2(source, target)
                 copied.add(name.lower())
                 pending.append(target)
-    archive = destination.parent / f"{release_name}.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
         for path in sorted(destination.rglob('*')):
             if path.is_file():

@@ -90,6 +90,8 @@ WSL 交叉编译：安装 MinGW-w64 GCC、binutils 与 Windows GNU Rust 目标�
 
 当前代码已经通过相应测试时，可使用 `bash scripts/build-windows.sh --skip-tests` 避免重复测试。可直接运行的目录固定为 `artifacts/CodexWeekly-windows-x64`，压缩包包含版本号；最多保留最新四份压缩包，不将 `docs` 开发文档打入发布包。
 
+今后本机便携版原位升级统一使用仓库的 `scripts/install_windows.py`。构建验证后在 WSL 项目根目录运行 `py.exe -3 "$(wslpath -w "$PWD/scripts/install_windows.py")"`，追加 `--check` 仅预检。脚本只保留最近一次升级的数据库备份，详见开发文档 `docs/windows-upgrade.md`。
+
 Windows MSVC 构建：运行 `powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1`。构建工具需要联网获取首次安装的依赖与 NSIS 工具。仓库不要求用户重新登录 Codex，也不提供 WSL/Codex 的自动安装功能。
 
 ## 资源使用
