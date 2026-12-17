@@ -3,8 +3,9 @@ import { percent } from '../lib/format';
 
 const dayAngles = Array.from({ length: 7 }, (_, day) => day * 360 / 7);
 
-export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFailed = false, caption = '可用额度', captionTone = 'default', elapsedFraction, extraResetFraction, label = 'WEEKLY', showWeekScale = true }: {
+export function QuotaRing({ value, shortValue, variant = 'dashboard', stale = false, syncFailed = false, caption = '可用额度', captionTone = 'default', elapsedFraction, extraResetFraction, label = 'WEEKLY', showWeekScale = true }: {
   value?: number;
+  shortValue?: number;
   variant?: 'overlay' | 'dashboard';
   stale?: boolean;
   syncFailed?: boolean;
@@ -21,8 +22,9 @@ export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFai
   const circumference = 2 * Math.PI * 68;
   const progressLength = circumference * (safeValue ?? 0) / 100;
   const syncLabel = variant === 'overlay' ? '' : stale ? '，上次有效读数' : '，已同步';
+  const shortLabel = shortValue === undefined ? '' : `5 小时剩余 ${percent(shortValue)}%`;
   const accessibleLabel = label === 'WEEKLY' ? 'Weekly' : label;
-  return <div className={`quota-ring quota-ring--${variant} ${stale ? 'is-stale' : ''} ${syncFailed ? 'is-sync-failed' : ''}`} role="img" aria-label={safeValue === undefined ? `${accessibleLabel} 额度尚未同步` : `${accessibleLabel} 剩余 ${percent(safeValue)}%${syncLabel}`}>
+  return <div className={`quota-ring quota-ring--${variant} ${stale ? 'is-stale' : ''} ${syncFailed ? 'is-sync-failed' : ''}`} role="img" aria-description={shortLabel || undefined} aria-label={safeValue === undefined ? `${accessibleLabel} 额度尚未同步` : `${accessibleLabel} 剩余 ${percent(safeValue)}%${syncLabel}`}>
     <svg viewBox="0 0 168 168" aria-hidden="true">
       <defs>
         <linearGradient id={`${id}-ring`} className="ring-value-gradient" x1="0" y1="1" x2="1" y2="0"><stop stopColor="#52b59e" /><stop offset=".55" stopColor="#80d6b3" /><stop offset="1" stopColor="#b8e7ad" /></linearGradient>
@@ -39,6 +41,11 @@ export function QuotaRing({ value, variant = 'dashboard', stale = false, syncFai
         {extraResetFraction !== undefined && <path className="ring-extra-reset-pointer" d="M84 24.5 L89 31 H79 Z" transform={`rotate(${extraResetFraction * 360} 84 84)`} />}
       </g>}
     </svg>
-    <div className="ring-copy"><span className="ring-eyebrow">{label}</span><div className="ring-number">{percent(safeValue)}{safeValue !== undefined && <span>%</span>}</div><span className={`ring-caption ring-caption--${captionTone}`}>{caption}</span></div>
+    <div className={`ring-copy${shortLabel ? ' ring-copy--dual' : ''}`}>
+      <span className="ring-eyebrow">{label}</span>
+      <div className="ring-number">{percent(safeValue)}{safeValue !== undefined && <span>%</span>}</div>
+      {shortLabel && <span className="ring-short">{shortLabel}</span>}
+      <span className={`ring-caption ring-caption--${captionTone}`}>{caption}</span>
+    </div>
   </div>;
 }

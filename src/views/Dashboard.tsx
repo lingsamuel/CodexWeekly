@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { demoMode, desktopMode, listDistros, openExternal, refresh, setLocked, setOverlayVisible, updateSettings } from '../lib/api';
 import { resetTypeLabel, scheduledTimeLabel } from '../lib/codexResets';
-import { dateTime, errorMessage, resetLabel } from '../lib/format';
+import { dateTime, errorMessage, percent, resetLabel } from '../lib/format';
 import type { Settings } from '../lib/types';
 import { codexResetsPollMinutes, useCodexResets } from '../lib/useCodexResets';
 import { useSnapshot } from '../lib/useSnapshot';
@@ -32,6 +32,7 @@ export function Dashboard() {
     || settings.antigravityEnabled !== snapshot.settings.antigravityEnabled
     || settings.antigravityPool !== snapshot.settings.antigravityPool
     || settings.grokEnabled !== snapshot.settings.grokEnabled;
+  const short = snapshot.codexShort;
   const subscriptions = displayedQuotas(snapshot).slice(1);
   const antigravityGroups = snapshot.subscriptions?.find(item => item.provider === 'antigravity')?.groups ?? [];
   const activation = snapshot.settings.autoStartWeeklyWindow ? snapshot.activation : null;
@@ -93,6 +94,11 @@ export function Dashboard() {
       <div className="quota-summary"><QuotaRing value={snapshot.quota?.remainingPercent} stale={snapshot.status !== 'online'} /><div><span className="card-eyebrow">WEEKLY LIMIT</span><h2>本周剩余额度</h2><p>{snapshot.quota ? '7 天额度窗口' : '等待第一次成功同步'}</p><span className={`soft-label ${snapshot.status !== 'online' ? 'soft-label--muted' : ''}`}><span className="status-dot" />{snapshot.status === 'online' ? '已与 Codex 同步' : snapshot.quota ? '上次有效读数' : '尚无有效读数'}</span></div></div>
       <div className="overview-stat"><span className="stat-icon"><Icon name="clock" /></span><span className="stat-label">下一次重置</span><strong>{resetLabel(snapshot.quota?.resetsAt)}</strong><span className="stat-note">以 Codex 返回时间为准</span></div>
       <div className="overview-stat"><span className="stat-icon"><Icon name="refresh" /></span><span className="stat-label">最近同步</span><strong>{dateTime(snapshot.quota?.recordedAt, true)}</strong><span className="stat-note">每 {snapshot.settings.pollIntervalSecs} 秒自动检查</span></div>
+      {short && <div className="short-quota">
+        <span>5 小时剩余 <strong>{percent(short.remainingPercent)}%</strong></span>
+        <meter min={0} max={100} value={short.remainingPercent} aria-label="5 小时剩余额度" />
+        <span>重置时间 · {resetLabel(short.resetsAt)}</span>
+      </div>}
     </section>
 
     <section className="panel extra-reset-panel" aria-labelledby="extra-reset-title">

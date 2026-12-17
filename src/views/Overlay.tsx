@@ -169,7 +169,7 @@ export function Overlay() {
   const extraCaption = extraResetCaption(scheduledReset, now);
   const caption = extraCaption ?? resetLabel(front.primary?.resetsAt, 'countdown', now);
   const dragHint = snapshot.locked ? '已锁定，可从会话气泡拖动' : '拖动调整位置，双击打开面板';
-  const widgetTitle = [quotas.length > 1 && frontName, front.groupName,
+  const widgetTitle = [quotas.length > 1 && frontName, front.groupName, front.short && quotaReadout(front.short),
     actionError ?? front.error ?? (status ? `${dragHint} · ${status}` : dragHint)].filter(Boolean).join(' · ');
   const activationTitle = activationWarning ? ' · 已自动尝试 3 次，周额度重置时间仍在后移' : '';
   const hourlyBudget = pace?.extraHourlyBudget;
@@ -195,7 +195,7 @@ export function Overlay() {
     <div ref={ringHost} className={`overlay-widget ${snapshot.locked ? 'is-locked' : ''}`}
       title={title}
       onPointerDown={startDrag} onDoubleClick={() => { if (!snapshot.locked) void openDashboard().catch(showError); }}>
-      <QuotaRing value={front.primary?.remainingPercent} variant="overlay" stale={stale} syncFailed={syncFailed}
+      <QuotaRing value={front.primary?.remainingPercent} shortValue={front.short?.remainingPercent} variant="overlay" stale={stale} syncFailed={syncFailed}
         label={quotas.length > 1 ? frontName : undefined} showWeekScale={isCodex || front.primary?.windowMinutes === WEEK_MINUTES}
         caption={caption} captionTone={extraCaption ? 'extra' : 'default'} elapsedFraction={pace?.elapsedFraction}
         extraResetFraction={pace?.extra?.elapsedFraction} />
