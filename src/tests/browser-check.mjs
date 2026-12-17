@@ -38,7 +38,8 @@ async function verifySessionDetails(browser) {
       sourceRevision: 1, historyRevision: 1, earlyWeeklyResetAt: null,
       sessions: { working: working.length, unreadCompleted: completed.length, workingDetails: working, unreadCompletedDetails: completed, observedAt: 1 },
       sessionError: null, quota: null, status: 'online', error: null, locked: false, overlayVisible: true,
-      settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true },
+      settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true,
+        showFiveHourQuota: true, showWeeklyQuota: true, fiveHourShare: 40 },
       activation: null, version: 'test',
     };
     const calls = [];
@@ -91,10 +92,10 @@ async function verifySessionDetails(browser) {
           else request.resolve(points);
         }
       },
-      publish({ working, completed, sessions, ...state }) {
+      publish({ working, completed, sessions, settings, ...state }) {
         const current = snapshot.sessions;
         snapshot = {
-          ...snapshot, ...state,
+          ...snapshot, ...state, settings: { ...snapshot.settings, ...settings },
           sessions: sessions === null ? null : {
             working: working?.length ?? current?.working ?? 0,
             unreadCompleted: completed === undefined ? current?.unreadCompleted ?? null : completed?.length ?? null,
@@ -449,6 +450,21 @@ async function verifySessionDetails(browser) {
 
   await source.selectOption('windows');
   await autoStart.uncheck();
+  const shortToggle = page.getByRole('checkbox', { name: '5 小时' });
+  const weekToggle = page.getByRole('checkbox', { name: '7 天' });
+  const slider = page.getByRole('slider', { name: '5 小时占比' });
+  assert.ok(await shortToggle.isChecked() && await weekToggle.isChecked());
+  assert.equal(await slider.inputValue(), '40');
+  await shortToggle.uncheck();
+  assert.ok(await weekToggle.isDisabled() && await slider.isDisabled());
+  await shortToggle.check();
+  await slider.press('End');
+  assert.equal(await slider.inputValue(), '80');
+  await slider.press('Home');
+  assert.equal(await slider.inputValue(), '20');
+  await slider.press('ArrowRight');
+  await weekToggle.uncheck();
+  assert.ok(await shortToggle.isDisabled() && await slider.isDisabled());
   await page.getByRole('button', { name: '保存设置' }).click();
   await chart.waitFor({ state: 'hidden' });
   await completeHistory(2);
@@ -464,6 +480,9 @@ async function verifySessionDetails(browser) {
   const saved = await page.evaluate(() => window.__sessionFixture.calls.find(call => call.command === 'update_settings'));
   assert.equal(saved.args.settings.source, 'windows', '没有 WSL 发行版时也可以保存 Windows 本机来源');
   assert.equal(saved.args.settings.autoStartWeeklyWindow, false);
+  assert.equal(saved.args.settings.showFiveHourQuota, true);
+  assert.equal(saved.args.settings.showWeeklyQuota, false);
+  assert.equal(saved.args.settings.fiveHourShare, 21);
   await verifyHistoryWindow(page, quota, publish, waitHistory, completeHistory);
 
   const resetPanel = page.getByRole('region', { name: '社区追踪的额外重置' });
@@ -1028,14 +1047,14 @@ async function verifySplitRing(page, publish, quota) {
   const captions = page.locator('.ring-caption');
   await publish({ codexShort: short });
   await page.getByRole('img', { name: 'Codex 5 小时剩余 25%，7 天剩余 70%' }).waitFor();
-  assert.deepEqual(await page.locator('.ring-number').allTextContents(), ['5 小时25%', '7 天70%']);
+  assert.deepEqual(await page.locator('.ring-number').allTextContents(), ['25%', '70%']);
   assert.deepEqual(await captions.allTextContents(), ['2时29分后重置', '5天23小时后重置']);
   assert.equal(await upper.locator('.ring-hour-tick').count(), 5);
   assert.equal(await lower.locator('.ring-day-tick').count(), 7);
   const angles = await pointers.evaluateAll(paths => paths.map(path => path.transform.baseVal.getItem(0).angle));
   assert.equal(angles.length, 2);
   assert.ok(Math.abs(angles[0]) < .02, '五小时过半，指向上弧中央');
-  assert.ok(Math.abs(angles[1] - 120) < .01, '一周过了一天，指向下弧第一天');
+  assert.ok(Math.abs(angles[1] - 108) < .01, '一周过了一天，指向下弧第一天');
   // 按表盘方向采样实际描边，上弧最后四分之一有余量，下弧从已用三成之后开始。
   const coverage = await page.locator('.ring-value').evaluateAll(circles => circles.map(circle =>
     [0, 60, 120, 180, 240, 300].map(angle => {
@@ -1047,6 +1066,33 @@ async function verifySplitRing(page, publish, quota) {
   assert.deepEqual(coverage, [[false, true, false, false, false, false], [false, false, false, true, true, false]]);
   assert.deepEqual(await tray(), weeklyTray, '双弧模式不改变周额度托盘图像');
   await page.screenshot({ path: path.join(output, 'overlay-dual-quota.png'), omitBackground: true });
+  for (const fiveHourShare of [20, 80]) {
+    await publish({ settings: { fiveHourShare } });
+    const sweeps = await page.locator('.ring-track').evaluateAll(tracks => tracks.map(track => 36000 / track.pathLength.baseVal));
+    assert.ok(Math.abs(sweeps[0] / (sweeps[0] + sweeps[1]) - fiveHourShare / 100) < .001);
+    assert.ok(Math.abs(sweeps[0] + sweeps[1] - 336) < .01, '比例改变时保留两侧间隙');
+  }
+  await publish({ settings: { showWeeklyQuota: false }, activation: { state: 'warning' } });
+  await upper.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.locator('.ring-number').allTextContents(), ['25%']);
+  assert.equal(await lower.locator('.ring-track').getAttribute('pathLength'), '100');
+  assert.equal(await lower.locator('.ring-hour-tick').count(), 5);
+  assert.equal(await page.locator('.ring-day-tick, .overlay-activation-warning').count(), 0);
+  assert.equal(await captions.textContent(), '2时29分后重置');
+  assert.ok(Math.abs(await pointers.evaluate(path => path.transform.baseVal.getItem(0).angle) - 180) < .03);
+  assert.deepEqual(await tray(), weeklyTray, '浮窗只显示短窗时保留周额度托盘');
+  await publish({ codexShort: { ...short, remainingPercent: 0 } });
+  await page.locator('.ring-value').waitFor({ state: 'detached' });
+  assert.deepEqual(await tray(), weeklyTray, '短窗耗尽时托盘周额度弧仍存在');
+  await publish({ settings: { showWeeklyQuota: true, showFiveHourQuota: false }, codexShort: short, activation: null });
+  await page.locator('.ring-day-tick').first().waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.ring-number').textContent(), '70%');
+  assert.equal(await lower.locator('.ring-track').getAttribute('pathLength'), '100');
+  await publish({ quota: null });
+  await page.locator('.ring-hour-tick').first().waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.ring-number').textContent(), '25%', '只有短窗时，即使只勾选周额度也用整圈显示');
+  await publish({ quota, settings: { showFiveHourQuota: true, fiveHourShare: 40 } });
+  await upper.waitFor();
   await publish({ status: 'offline', codexShort: { ...short, resetsAt: quota.recordedAt, remainingPercent: 0 } });
   await page.getByText('同步失败', { exact: true }).waitFor();
   assert.equal(await upper.locator('.ring-value, .ring-pace-pointer').count(), 0, '短窗到期且耗尽时只保留底轨');
@@ -1085,10 +1131,17 @@ async function verifySubscriptionRotation(browser) {
     const grokBox = await grok.boundingBox();
     assert.equal(agyBox.width, 28);
     assert.equal(agyBox.x, grokBox.x);
-    assert.ok(agyBox.y + agyBox.height < grokBox.y);
+    for (const box of [agyBox, grokBox]) {
+      const distance = Math.hypot(box.x + box.width / 2 - 88, box.y + box.height / 2 - 88);
+      assert.ok(distance - box.width / 2 > 77, '角标不得覆盖主圆盘');
+    }
+    assert.ok(agyBox.y < 88 && grokBox.y > 88);
     assert.equal(await page.locator('.overlay-widget').evaluate(element => element.getBoundingClientRect().width), 168);
     assert.ok(await page.locator('.quota-badge img').evaluateAll(images => images.every(image => image.complete && image.naturalWidth > 0)));
     await page.screenshot({ path: path.join(output, 'subscription-overlay-100-percent.png'), omitBackground: true });
+    await grok.hover();
+    const tooltip = await page.getByRole('tooltip').boundingBox();
+    assert.ok(tooltip.y >= 0 && tooltip.y + tooltip.height <= 176, '下角标的提示完全可见');
     await agy.hover();
     await page.getByRole('tooltip').getByText(/5 小时 39%/).waitFor();
     const pointerAngles = () => page.locator('.ring-pace-pointer').evaluateAll(paths => paths.map(path => path.transform.baseVal.getItem(0).angle));
@@ -1096,8 +1149,8 @@ async function verifySubscriptionRotation(browser) {
     await page.clock.fastForward(60_000);
     assert.equal(await front.textContent(), 'Codex', '查看角标详情时暂停轮播');
     const after = await pointerAngles();
-    assert.ok(Math.abs(after[0] - before[0] - 168 / 300) < .02, '五小时指针按分钟推进');
-    assert.ok(Math.abs(after[1] - before[1] - 168 / 10080) < .005, '周指针保持自己的速度');
+    assert.ok(Math.abs(after[0] - before[0] - 134.4 / 300) < .02, '五小时指针按分钟推进');
+    assert.ok(Math.abs(after[1] - before[1] - 201.6 / 10080) < .005, '周指针保持自己的速度');
     await page.mouse.move(123, 78);
     await page.getByRole('tooltip').waitFor({ state: 'detached' });
     await page.clock.fastForward(12_100);
@@ -1122,6 +1175,30 @@ async function verifySubscriptionRotation(browser) {
     await agy.click();
     await page.getByRole('img', { name: 'Antigravity 5 小时剩余 39%，7 天剩余 95%' }).waitFor();
     assert.equal(await page.locator('.ring-pace-pointer').count(), 2, '手动选择同样切回双指针');
+    await page.evaluate(async () => {
+      const api = await import('/src/lib/api.ts');
+      const { settings } = await api.getSnapshot();
+      await api.updateSettings({ ...settings, fiveHourShare: 65 });
+    });
+    for (const selector of ['.ring-track', '.quota-badge--codex .quota-badge-track']) {
+      const [top, bottom] = await page.locator(selector).evaluateAll(arcs => arcs.map(arc => 36000 / arc.pathLength.baseVal));
+      assert.ok(Math.abs(top / (top + bottom) - .65) < .001, '主环与角标使用相同的五小时占比');
+    }
+    await page.evaluate(async () => {
+      const api = await import('/src/lib/api.ts');
+      const { settings } = await api.getSnapshot();
+      await api.updateSettings({ ...settings, showWeeklyQuota: false });
+    });
+    const codex = page.locator('.quota-badge--codex');
+    assert.equal(await codex.locator('.quota-badge-track').getAttribute('pathLength'), '100');
+    assert.doesNotMatch(await codex.getAttribute('aria-label'), /7 天/);
+    await codex.click();
+    await page.getByRole('img', { name: 'Codex 剩余 61%' }).waitFor();
+    assert.equal(await extraPointer.count(), 0);
+    assert.doesNotMatch(await page.locator('.overlay-widget').getAttribute('title'), /额外重置|7 天/);
+    await grok.click();
+    await page.getByRole('img', { name: 'Grok 剩余 82%' }).waitFor();
+    assert.equal(await page.locator('.ring-track').getAttribute('pathLength'), '100');
   } finally {
     await page.close();
   }
@@ -1242,6 +1319,20 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('http://127.0.0.1:1420/?demo=1');
   await page.getByRole('img', { name: /最近 24 小时/ }).waitFor();
+  const slider = page.getByRole('slider', { name: '5 小时占比' });
+  await slider.scrollIntoViewIfNeeded();
+  const bounds = await slider.boundingBox();
+  const sliderY = bounds.y + bounds.height / 2;
+  await page.mouse.move(bounds.x + bounds.width / 3, sliderY);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width * .75, sliderY, { steps: 6 });
+  await page.mouse.up();
+  assert.ok(Number(await slider.inputValue()) > 50);
+  await page.getByRole('button', { name: '保存设置' }).click();
+  await page.getByText('悬浮窗设置已保存。').waitFor();
+  const share = await page.evaluate(async () => (await (await import('/src/lib/api.ts')).getSnapshot()).settings.fiveHourShare);
+  assert.equal(share, Number(await slider.inputValue()));
+  await page.evaluate(() => window.scrollTo(0, 0));
   assert.equal(await page.locator('.legend-gap').count(), 0);
   assert.equal(await page.getByText('采样间隙', { exact: true }).count(), 0);
   const historyFixture = process.env.BROWSER_HISTORY_FIXTURE ? JSON.parse(await fs.readFile(process.env.BROWSER_HISTORY_FIXTURE, 'utf8')) : null;

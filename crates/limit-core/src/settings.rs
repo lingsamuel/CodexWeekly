@@ -18,6 +18,9 @@ pub struct Settings {
     pub antigravity_enabled: bool,
     pub antigravity_pool: String,
     pub grok_enabled: bool,
+    pub show_five_hour_quota: bool,
+    pub show_weekly_quota: bool,
+    pub five_hour_share: u8,
 }
 
 impl Default for Settings {
@@ -30,12 +33,21 @@ impl Default for Settings {
             antigravity_enabled: false,
             antigravity_pool: String::new(),
             grok_enabled: false,
+            show_five_hour_quota: true,
+            show_weekly_quota: true,
+            five_hour_share: 40,
         }
     }
 }
 
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
+        if !self.show_five_hour_quota && !self.show_weekly_quota {
+            return Err("悬浮窗至少需要显示一种额度。".into());
+        }
+        if !(20..=80).contains(&self.five_hour_share) {
+            return Err("5 小时占比应为 20%～80%。".into());
+        }
         if !(30..=3600).contains(&self.poll_interval_secs) {
             return Err("刷新间隔必须在 30～3600 秒之间。".into());
         }

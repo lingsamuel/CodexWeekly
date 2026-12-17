@@ -25,13 +25,16 @@ export function Dashboard() {
   const [distroError, setDistroError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const available = desktopMode || demoMode;
-  const dirty = settings.source !== snapshot.settings.source
+  const connectionDirty = settings.source !== snapshot.settings.source
     || (settings.source === 'wsl' && settings.distro !== snapshot.settings.distro)
     || settings.pollIntervalSecs !== snapshot.settings.pollIntervalSecs
     || settings.autoStartWeeklyWindow !== snapshot.settings.autoStartWeeklyWindow
     || settings.antigravityEnabled !== snapshot.settings.antigravityEnabled
     || settings.antigravityPool !== snapshot.settings.antigravityPool
     || settings.grokEnabled !== snapshot.settings.grokEnabled;
+  const dirty = connectionDirty || settings.showFiveHourQuota !== snapshot.settings.showFiveHourQuota
+    || settings.showWeeklyQuota !== snapshot.settings.showWeeklyQuota
+    || settings.fiveHourShare !== snapshot.settings.fiveHourShare;
   const subscriptions = displayedQuotas(snapshot).slice(1);
   const antigravityGroups = snapshot.subscriptions?.find(item => item.provider === 'antigravity')?.groups ?? [];
   const activation = snapshot.settings.autoStartWeeklyWindow ? snapshot.activation : null;
@@ -47,7 +50,8 @@ export function Dashboard() {
 
   useEffect(() => { setSettings(snapshot.settings); }, [snapshot.settings.source, snapshot.settings.distro,
     snapshot.settings.pollIntervalSecs, snapshot.settings.autoStartWeeklyWindow,
-    snapshot.settings.antigravityEnabled, snapshot.settings.antigravityPool, snapshot.settings.grokEnabled]);
+    snapshot.settings.antigravityEnabled, snapshot.settings.antigravityPool, snapshot.settings.grokEnabled,
+    snapshot.settings.showFiveHourQuota, snapshot.settings.showWeeklyQuota, snapshot.settings.fiveHourShare]);
   useEffect(() => {
     if (!available) return;
     let active = true;
@@ -64,7 +68,7 @@ export function Dashboard() {
   function save(event: FormEvent) {
     event.preventDefault();
     if (!Number.isInteger(settings.pollIntervalSecs) || settings.pollIntervalSecs < 30 || settings.pollIntervalSecs > 3600) { setActionError('刷新间隔应为 30～3600 秒的整数。'); return; }
-    void act('save', () => updateSettings(settings), '设置已保存，正在刷新。');
+    void act('save', () => updateSettings(settings), connectionDirty ? '设置已保存，正在刷新。' : '悬浮窗设置已保存。');
   }
   function selectSource(value: string) {
     setSettings(current => value === 'windows'
@@ -151,6 +155,25 @@ export function Dashboard() {
           <span>重置后自动启动周额度窗口</span>
         </label>
         {activationMessage && <p className="activation-message" role="status">{activationMessage}</p>}
+        <fieldset className="subscription-settings" disabled={!available || busy === 'save'}>
+          <legend>悬浮窗额度</legend>
+          <div className="quota-display-settings">
+            <label className="activation-setting"><input type="checkbox" checked={settings.showFiveHourQuota}
+              disabled={!settings.showWeeklyQuota} onChange={event => setSettings(current => ({ ...current, showFiveHourQuota: event.target.checked }))} />
+              <span>5 小时</span>
+            </label>
+            <label className="activation-setting"><input type="checkbox" checked={settings.showWeeklyQuota}
+              disabled={!settings.showFiveHourQuota} onChange={event => setSettings(current => ({ ...current, showWeeklyQuota: event.target.checked }))} />
+              <span>7 天</span>
+            </label>
+            <label className="quota-share">5 小时占比
+              <input type="range" min="20" max="80" step="1" value={settings.fiveHourShare} aria-valuetext={`${settings.fiveHourShare}%`}
+                disabled={!settings.showFiveHourQuota || !settings.showWeeklyQuota}
+                onChange={event => setSettings(current => ({ ...current, fiveHourShare: event.target.valueAsNumber }))} />
+              <span aria-hidden="true">{settings.fiveHourShare}%</span>
+            </label>
+          </div>
+        </fieldset>
         <fieldset className="subscription-settings">
           <legend>悬浮窗轮播 · 系统默认 WSL</legend>
           <label className="activation-setting"><input type="checkbox" checked={settings.antigravityEnabled ?? false}

@@ -10,7 +10,8 @@ export const initialSnapshot: AppSnapshot = {
   sessions: null, sessionError: null, quota: null, status: 'connecting', error: null, locked: false, overlayVisible: true,
   activation: null, earlyWeeklyResetAt: null, codexShort: null, subscriptions: [],
   settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true,
-    antigravityEnabled: false, antigravityPool: '', grokEnabled: false }, version: '0.1.35',
+    antigravityEnabled: false, antigravityPool: '', grokEnabled: false,
+    showFiveHourQuota: true, showWeeklyQuota: true, fiveHourShare: 40 }, version: '0.1.36',
 };
 const now = Math.floor(Date.now() / 1000);
 const demoSession = (id: string, title: string, project: string, completionId: string | null = null): SessionDetail =>

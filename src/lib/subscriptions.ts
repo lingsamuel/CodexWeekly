@@ -27,8 +27,8 @@ export function selectedQuotaGroup(groups: QuotaGroup[], preference = ''): Quota
 export function displayedQuotas(snapshot: AppSnapshot): QuotaDisplay[] {
   return [{
     provider: 'codex',
-    primary: snapshot.quota,
-    short: snapshot.codexShort ?? null,
+    primary: snapshot.quota ?? snapshot.codexShort ?? null,
+    short: snapshot.quota ? snapshot.codexShort ?? null : null,
     groupName: null,
     status: snapshot.status,
     error: snapshot.error,
@@ -43,6 +43,14 @@ export function displayedQuotas(snapshot: AppSnapshot): QuotaDisplay[] {
       : null;
     return { provider, primary, short, groupName: selected?.name ?? null, status, error };
   })];
+}
+
+/** 单窗口始终占整圈。双窗口以 12 点和 6 点为中心，扣除两处间隙再分配弧长。 */
+export function quotaArc(top: boolean, fiveHourShare: number | undefined, gap: number) {
+  if (fiveHourShare === undefined) return { start: 0, sweep: 360, pathLength: 100 };
+  const sweep = (360 - 2 * gap) * (top ? fiveHourShare : 100 - fiveHourShare) / 100;
+  // 每段可见弧归一为 100，百分比和时间指针都沿顺时针方向增长。
+  return { start: (top ? 0 : 180) - sweep / 2, sweep, pathLength: 360 * 100 / sweep };
 }
 
 export function quotaStatus(status: AppSnapshot['status']) {

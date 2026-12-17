@@ -44,12 +44,25 @@ pub fn update_settings(
 ) -> Result<AppSnapshot, String> {
     settings.validate()?;
     let mut data = state.lock()?;
+    // 仅调整悬浮窗时保留连接、轮播状态和当前历史分段。
+    let display_only = settings
+        == Settings {
+            show_five_hour_quota: settings.show_five_hour_quota,
+            show_weekly_quota: settings.show_weekly_quota,
+            five_hour_share: settings.five_hour_share,
+            ..data.preferences.settings.clone()
+        };
     let mut preferences = data.preferences.clone();
     preferences.settings = settings;
     data.store
         .save_preferences(&preferences)
         .map_err(|_| "设置保存失败，请检查应用数据目录。".to_string())?;
     data.preferences = preferences;
+    if display_only {
+        drop(data);
+        broadcast(&app);
+        return state.snapshot();
+    }
     let previous = data.source_revision;
     match state.resolve_source(&mut data) {
         Ok(_) => {

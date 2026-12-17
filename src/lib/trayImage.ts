@@ -5,7 +5,7 @@ export function trayPercent(value: number | undefined): number | undefined {
   return value === undefined || !Number.isFinite(value) ? undefined : Math.round(Math.max(0, Math.min(100, value)));
 }
 
-/** 托盘只显示主窗口。移除短窗和刻度，把主弧的 100 个单位还原为从 12 点开始的整圈。 */
+/** 托盘沿用原始主窗口。浮窗可能只显示短窗，甚至已耗尽，不能直接复制它的余量弧。 */
 export function serializeTraySvg(source: SVGSVGElement, value: number | undefined, stale: boolean): string {
   const clone = source.cloneNode(true) as SVGSVGElement;
   clone.querySelector('.ring-arc--short')?.remove();
@@ -13,18 +13,24 @@ export function serializeTraySvg(source: SVGSVGElement, value: number | undefine
   clone.setAttribute('xmlns', svgNamespace);
   clone.setAttribute('width', String(TRAY_IMAGE_SIZE));
   clone.setAttribute('height', String(TRAY_IMAGE_SIZE));
-  for (const className of ['ring-track', 'ring-value']) {
-    const original = source.querySelector<SVGCircleElement>(`.ring-arc--primary .${className}`);
-    const circle = clone.querySelector<SVGCircleElement>(`.${className}`);
-    if (!original || !circle) continue;
-    circle.setAttribute('pathLength', '100');
-    circle.setAttribute('transform', 'rotate(-90 84 84)');
-    const style = getComputedStyle(original);
-    for (const property of ['fill', 'stroke-linecap', 'stroke-linejoin']) circle.setAttribute(property, style.getPropertyValue(property));
-    circle.setAttribute('stroke-width', String(Math.max(12, parseFloat(style.strokeWidth) * 2)));
-    // value 的 stroke 保留 url(#id)，避免 computedStyle 将渐变写成网页绝对地址。
-    if (className === 'ring-track') circle.setAttribute('stroke', style.stroke);
-    if (className === 'ring-value') circle.setAttribute('opacity', stale ? '.55' : '1');
+  clone.querySelector('.ring-value')?.remove();
+  const track = clone.querySelector<SVGCircleElement>('.ring-track')!;
+  const style = getComputedStyle(source.querySelector('.ring-arc--primary .ring-track')!);
+  track.setAttribute('pathLength', '100');
+  track.setAttribute('transform', 'rotate(-90 84 84)');
+  track.removeAttribute('stroke-dasharray');
+  track.setAttribute('fill', style.fill);
+  track.setAttribute('stroke', style.stroke);
+  track.setAttribute('stroke-width', String(Math.max(12, parseFloat(style.strokeWidth) * 2)));
+  if (value !== undefined && value > 0) {
+    const arc = track.cloneNode(true) as SVGCircleElement;
+    arc.setAttribute('class', 'ring-value');
+    arc.setAttribute('stroke', `url(#${clone.querySelector('.ring-value-gradient')!.id})`);
+    arc.setAttribute('stroke-linecap', 'round');
+    arc.setAttribute('stroke-dasharray', `${value} 100`);
+    arc.setAttribute('stroke-dashoffset', String(value - 100));
+    arc.setAttribute('opacity', stale ? '.55' : '1');
+    track.after(arc);
   }
   const text = document.createElementNS(svgNamespace, 'text');
   const rounded = trayPercent(value);

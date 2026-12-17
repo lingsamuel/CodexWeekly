@@ -6,6 +6,9 @@ export interface Settings {
   antigravityEnabled: boolean;
   antigravityPool: string;
   grokEnabled: boolean;
+  showFiveHourQuota: boolean;
+  showWeeklyQuota: boolean;
+  fiveHourShare: number;
 }
 export interface QuotaSample {
   recordedAt: number;

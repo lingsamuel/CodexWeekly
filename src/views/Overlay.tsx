@@ -13,7 +13,8 @@ import { QuotaBadge } from '../components/QuotaBadge';
 import { SessionBadge } from '../components/SessionBadge';
 import { SessionDetails } from '../components/SessionDetails';
 import { renderTrayImage, trayPercent } from '../lib/trayImage';
-import { displayedQuotas, providerNames, quotaReadout, quotaStatus, WEEK_MINUTES } from '../lib/subscriptions';
+import { displayedQuotas, FIVE_HOUR_MINUTES, providerNames, quotaReadout, quotaStatus } from '../lib/subscriptions';
+import type { QuotaDisplay } from '../lib/subscriptions';
 import type { OverlayTarget, Provider, SessionTarget } from '../lib/types';
 
 const nativeInput = desktopMode && !demoMode;
@@ -32,21 +33,29 @@ export function Overlay() {
   const [selection, setSelection] = useState<{ provider: Provider; manual: boolean }>({ provider: 'codex', manual: false });
   const [hoveredBadge, setHoveredBadge] = useState<Provider | null>(null);
   const quotas = displayedQuotas(snapshot);
+  const { showFiveHourQuota, showWeeklyQuota, fiveHourShare } = snapshot.settings;
+  // 仅对双窗口应用偏好，保留订阅原始读数供轮播与托盘使用。
+  function visibleQuota(quota: QuotaDisplay): QuotaDisplay {
+    if (!quota.short || (showFiveHourQuota && showWeeklyQuota)) return quota;
+    return { ...quota, primary: showWeeklyQuota ? quota.primary : quota.short, short: null };
+  }
   const rotation = quotas.filter(quota => quota.status === 'online' && quota.primary !== null);
   const front = (selection.manual ? quotas : rotation).find(quota => quota.provider === selection.provider)
     ?? rotation[0] ?? quotas[0];
   const rotationKey = rotation.map(quota => quota.provider).join(',');
   const frontReady = rotation.includes(front);
   const canRotate = rotation.length > 1 || (rotation.length === 1 && !frontReady);
-  const back = quotas.filter(quota => quota.provider !== front.provider);
+  const { primary, short } = visibleQuota(front);
+  const back = quotas.filter(quota => quota.provider !== front.provider).map(visibleQuota);
   const backgroundKey = back.map(quota => quota.provider).join(',');
   const paused = back.some(quota => quota.provider === hoveredBadge);
   const isCodex = front.provider === 'codex';
+  const showingCodexWeek = isCodex && primary?.windowMinutes !== FIVE_HOUR_MINUTES;
   const frontName = providerNames[front.provider];
-  const roundedQuota = trayPercent(front.primary?.remainingPercent);
+  const trayValue = front.primary?.remainingPercent;
   const stale = front.status !== 'online';
   const syncFailed = front.status === 'offline';
-  const activationWarning = isCodex && snapshot.settings.autoStartWeeklyWindow && snapshot.activation?.state === 'warning';
+  const activationWarning = showingCodexWeek && snapshot.settings.autoStartWeeklyWindow && snapshot.activation?.state === 'warning';
   const [actionError, setActionError] = useState<string | null>(null);
   const showError = (error: unknown) => setActionError(errorMessage(error));
   const { groups, hover } = useSessionDetails(snapshot.sessions, snapshot.overlayVisible, snapshot.sourceRevision);
@@ -152,27 +161,27 @@ export function Overlay() {
     if (!svg) return;
     const controller = new AbortController();
     const trayName = isCodex ? 'Codex Weekly' : frontName;
+    const roundedQuota = trayPercent(trayValue);
     const tooltip = roundedQuota === undefined ? `${trayName} · 等待额度数据`
       : `${trayName} · 剩余 ${roundedQuota}%${stale ? ' · 数据待更新' : ''}`;
-    void renderTrayImage(svg, roundedQuota, stale, controller.signal).then(rgba => {
+    void renderTrayImage(svg, trayValue, stale, controller.signal).then(rgba => {
       if (!controller.signal.aborted) return setTrayImage(rgba, snapshot.historyRevision, tooltip);
     }).catch(error => {
       if (!controller.signal.aborted) setActionError(errorMessage(error));
     });
     return () => controller.abort();
-  }, [roundedQuota, stale, syncFailed, isCodex, frontName, snapshot.historyRevision]);
-  const scheduledReset = isCodex && resets.confirmedAt === null ? resets.scheduled : null;
+  }, [trayValue, stale, syncFailed, isCodex, frontName, snapshot.historyRevision]);
+  const scheduledReset = showingCodexWeek && resets.confirmedAt === null ? resets.scheduled : null;
   const extraResetAt = isExtraReset(scheduledReset) ? scheduledReset.scheduledFor : undefined;
-  const pace = quotaPace(front.primary, now, extraResetAt);
-  const short = front.primary ? front.short : null;
-  const ringLabel = quotas.length > 1 || short ? frontName : undefined;
+  const pace = quotaPace(primary, now, extraResetAt);
+  const ringLabel = quotas.length > 1 || short || primary?.windowMinutes === FIVE_HOUR_MINUTES ? frontName : undefined;
   const status = syncFailed ? '同步失败' : stale ? '正在连接' : (pace?.extra?.label ?? pace?.label);
   // 社区追踪到即时生效的额外重置时，优先提示它；备用重置券不影响额度窗口倒计时。
   const extraCaption = extraResetCaption(scheduledReset, now);
-  const caption = extraCaption ?? resetLabel(front.primary?.resetsAt, 'countdown', now);
+  const caption = extraCaption ?? resetLabel(primary?.resetsAt, 'countdown', now);
   const dragHint = snapshot.locked ? '已锁定，可从会话气泡拖动' : '拖动调整位置，双击打开面板';
   const widgetTitle = [ringLabel, front.groupName,
-    short && quotaReadout(short), short && front.primary && quotaReadout(front.primary),
+    short && quotaReadout(short), primary && quotaReadout(primary),
     actionError ?? front.error ?? (status ? `${dragHint} · ${status}` : dragHint)].filter(Boolean).join(' · ');
   const activationTitle = activationWarning ? ' · 已自动尝试 3 次，周额度重置时间仍在后移' : '';
   const hourlyBudget = pace?.extraHourlyBudget;
@@ -198,17 +207,17 @@ export function Overlay() {
     <div ref={ringHost} className={`overlay-widget ${snapshot.locked ? 'is-locked' : ''}`}
       title={title}
       onPointerDown={startDrag} onDoubleClick={() => { if (!snapshot.locked) void openDashboard().catch(showError); }}>
-      <QuotaRing value={front.primary?.remainingPercent} variant="overlay" stale={stale} syncFailed={syncFailed}
-        label={ringLabel} showWeekScale={isCodex || front.primary?.windowMinutes === WEEK_MINUTES}
+      <QuotaRing value={primary?.remainingPercent} variant="overlay" stale={stale} syncFailed={syncFailed}
+        label={ringLabel} windowMinutes={primary?.windowMinutes}
         short={short ? {
-          value: short.remainingPercent, caption: resetLabel(short.resetsAt, 'countdown', now),
+          value: short.remainingPercent, share: fiveHourShare, caption: resetLabel(short.resetsAt, 'countdown', now),
           elapsedFraction: quotaPace(short, now)?.elapsedFraction,
         } : undefined}
         caption={caption} captionTone={extraCaption ? 'extra' : 'default'} elapsedFraction={pace?.elapsedFraction}
         extraResetFraction={pace?.extra?.elapsedFraction} />
       {back.length > 0 && <div className="quota-badges" ref={quotaBadges}>
         {back.map(quota => <div className="quota-badge-row" key={quota.provider}>
-          <QuotaBadge quota={quota} onPointerEnter={() => hoverBadgeFromDom(quota.provider)}
+          <QuotaBadge quota={quota} fiveHourShare={fiveHourShare} onPointerEnter={() => hoverBadgeFromDom(quota.provider)}
             onPointerLeave={() => hoverBadgeFromDom(null)} onClick={() => selectBadge(quota.provider)} />
           {hoveredBadge === quota.provider && <div className="quota-badge-tooltip" role="tooltip">
             <strong>{providerNames[quota.provider]}</strong>

@@ -174,6 +174,8 @@ fn preferences_roundtrip_and_validate_input() {
     let store = Store::memory().unwrap();
     let mut prefs = Preferences::default();
     prefs.settings.distro = "Arch".into();
+    prefs.settings.show_weekly_quota = false;
+    prefs.settings.five_hour_share = 63;
     prefs.locked = true;
     assert!(prefs.completion_sound);
     prefs.completion_sound = false;
@@ -202,6 +204,25 @@ fn preferences_roundtrip_and_validate_input() {
 }
 
 #[test]
+fn overlay_requires_a_visible_window_and_a_readable_split() {
+    for (short, weekly, share, valid) in [
+        (false, false, 40, false),
+        (true, false, 20, true),
+        (false, true, 80, true),
+        (true, true, 19, false),
+        (true, true, 81, false),
+    ] {
+        let settings = Settings {
+            show_five_hour_quota: short,
+            show_weekly_quota: weekly,
+            five_hour_share: share,
+            ..Settings::default()
+        };
+        assert_eq!(settings.validate().is_ok(), valid);
+    }
+}
+
+#[test]
 fn previous_settings_keep_their_wsl_source() {
     let settings: Settings =
         serde_json::from_str(r#"{"distro":"Arch","pollIntervalSecs":42}"#).unwrap();
@@ -209,6 +230,8 @@ fn previous_settings_keep_their_wsl_source() {
     assert_eq!(settings.distro, "Arch");
     assert_eq!(settings.poll_interval_secs, 42);
     assert!(settings.auto_start_weekly_window);
+    assert!(settings.show_five_hour_quota && settings.show_weekly_quota);
+    assert_eq!(settings.five_hour_share, 40);
     let windows: Settings = serde_json::from_str(r#"{"source":"windows"}"#).unwrap();
     assert_eq!(windows.source, SourceKind::Windows);
 }

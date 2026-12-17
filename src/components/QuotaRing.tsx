@@ -1,9 +1,6 @@
 import { useId } from 'react';
 import { percent } from '../lib/format';
-
-// 两侧各留出弧端和指针之间的空隙，角度从 12 点起顺时针计算。
-const inset = 6;
-const halfSweep = 180 - 2 * inset;
+import { FIVE_HOUR_MINUTES, quotaArc, WEEK_MINUTES } from '../lib/subscriptions';
 
 function boundedPercent(value?: number) {
   return value !== undefined && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : undefined;
@@ -11,7 +8,7 @@ function boundedPercent(value?: number) {
 
 export function QuotaRing({
   value, variant = 'dashboard', stale = false, syncFailed = false, caption = '可用额度',
-  captionTone = 'default', elapsedFraction, extraResetFraction, label = 'WEEKLY', showWeekScale = true, short,
+  captionTone = 'default', elapsedFraction, extraResetFraction, label = 'WEEKLY', windowMinutes = WEEK_MINUTES, short,
 }: {
   value?: number;
   variant?: 'overlay' | 'dashboard';
@@ -23,8 +20,8 @@ export function QuotaRing({
   elapsedFraction?: number;
   extraResetFraction?: number;
   label?: string;
-  showWeekScale?: boolean;
-  short?: { value: number; caption: string; elapsedFraction?: number };
+  windowMinutes?: number;
+  short?: { value: number; caption: string; elapsedFraction?: number; share: number };
 }) {
   const id = useId().replaceAll(':', '');
   const safeValue = boundedPercent(value);
@@ -34,21 +31,18 @@ export function QuotaRing({
   const description = short ? `5 小时剩余 ${percent(shortValue)}%，7 天剩余 ${percent(safeValue)}%`
     : safeValue === undefined ? '额度尚未同步' : `剩余 ${percent(safeValue)}%${syncLabel}`;
 
-  function arc(position: 'full' | 'top' | 'bottom', remaining?: number, elapsed?: number, extra?: number) {
-    const top = position === 'top';
-    const start = position === 'full' ? 0 : (top ? -90 : 90) + inset;
-    const sweep = position === 'full' ? 360 : halfSweep;
-    const divisions = top ? 5 : showWeekScale ? 7 : 0;
+  function arc(top: boolean, remaining?: number, elapsed?: number, extra?: number) {
+    const { start, sweep, pathLength } = quotaArc(top, short?.share, 12);
+    const hourly = top || windowMinutes === FIVE_HOUR_MINUTES;
+    const divisions = hourly ? 5 : windowMinutes === WEEK_MINUTES ? 7 : 0;
     const rotate = (fraction: number) => `rotate(${start + fraction * sweep} 84 84)`;
-    // 将可见弧归一为 100，余量固定在末端，弧与指针共用时间方向。
-    const pathLength = 360 * 100 / sweep;
     const circle = { cx: 84, cy: 84, r: 68, pathLength, transform: `rotate(${start - 90} 84 84)` };
     return <g className={top ? 'ring-arc--short' : 'ring-arc--primary'}>
       <circle {...circle} className="ring-track" strokeDasharray={`100 ${pathLength}`} />
       {remaining !== undefined && remaining > 0 && <circle {...circle} className="ring-value" stroke={`url(#${id}-ring)`}
         strokeDasharray={`${remaining} ${pathLength}`} strokeDashoffset={remaining - 100} />}
       {variant === 'overlay' && <g className="ring-window-scale">
-        {Array.from({ length: divisions }, (_, index) => <line key={index} className={top ? 'ring-hour-tick' : 'ring-day-tick'}
+        {Array.from({ length: divisions }, (_, index) => <line key={index} className={hourly ? 'ring-hour-tick' : 'ring-day-tick'}
           x1="84" x2="84" y1="21.5" y2="24" transform={rotate(index / divisions)} />)}
         {elapsed !== undefined && <path className="ring-pace-pointer" d={short ? 'M84 17 L88 22 L84 26 L80 22 Z' : 'M84 16 L88 24 L84 29 L80 24 Z'} transform={rotate(elapsed)} />}
         {/* 双行读数占用内圈，附加标记从外侧指向周额度弧。 */}
@@ -57,9 +51,9 @@ export function QuotaRing({
     </g>;
   }
 
-  function reading(remaining: number | undefined, text: string, windowLabel?: string, tone = 'default') {
+  function reading(remaining: number | undefined, text: string, tone = 'default') {
     return <div className="ring-reading">
-      <div className="ring-number">{windowLabel && <small>{windowLabel}</small>}{percent(remaining)}{remaining !== undefined && <span>%</span>}</div>
+      <div className="ring-number">{percent(remaining)}{remaining !== undefined && <span>%</span>}</div>
       <span className={`ring-caption ring-caption--${tone}`}>{text}</span>
     </div>;
   }
@@ -72,13 +66,13 @@ export function QuotaRing({
         <radialGradient id={`${id}-fill`}><stop stopColor="#ffffff" /><stop offset="1" stopColor="#f0f8ed" /></radialGradient>
       </defs>
       <circle cx="84" cy="84" r="77" fill={`url(#${id}-fill)`} />
-      {short && arc('top', shortValue, short.elapsedFraction)}
-      {arc(short ? 'bottom' : 'full', safeValue, elapsedFraction, extraResetFraction)}
+      {short && arc(true, shortValue, short.elapsedFraction)}
+      {arc(false, safeValue, elapsedFraction, extraResetFraction)}
     </svg>
     <div className="ring-copy">
       <span className="ring-eyebrow">{label}</span>
-      {short && reading(shortValue, short.caption, '5 小时')}
-      {reading(safeValue, caption, short ? '7 天' : undefined, captionTone)}
+      {short && reading(shortValue, short.caption)}
+      {reading(safeValue, caption, captionTone)}
     </div>
   </div>;
 }
