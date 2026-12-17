@@ -9,7 +9,7 @@ Windows x64 桌面悬浮窗，显示 Codex（及可选 Antigravity / Grok）的�
 - **Windows 本机**：支持 Codex CLI（含 npm 安装）与 Microsoft Store 版内置程序，无需 WSL。
 - **WSL**：所选发行版需安装 Python 3 与支持 `codex app-server` 的 Codex CLI。
 
-## 使用说明（非显而易见的行为）
+## 使用说明
 
 - **托盘驻留**：关闭主面板后悬浮窗与托盘继续运行，彻底退出请用托盘右键菜单。
 - **锁定穿透**：锁定悬浮窗后，圆环与空白区域穿透鼠标；会话气泡和订阅角标仍可悬停、点击与拖动。
