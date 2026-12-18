@@ -7,6 +7,7 @@ export function dateTime(seconds: number | null | undefined, includeDate = false
   if (seconds == null || !Number.isFinite(seconds)) return '等待首次同步';
   return new Intl.DateTimeFormat('zh-CN', {
     ...(includeDate ? { month: '2-digit', day: '2-digit' } as const : {}),
+    year: includeDate && new Date(seconds * 1000).getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
     hour: '2-digit', minute: '2-digit', hour12: false,
     second: precision === 'minute' ? undefined : '2-digit',
     fractionalSecondDigits: precision === 'millisecond' ? 3 : undefined,

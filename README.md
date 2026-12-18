@@ -25,11 +25,11 @@ Windows x64 桌面悬浮窗，显示 Codex（及可选 Antigravity / Grok）的�
 - **多订阅轮播**：Antigravity 与 Grok 固定读取**系统默认 WSL 发行版**，独立于 Codex 来源。已同步订阅每 12 秒轮播一次，同步失败的订阅自动跳过（仍可点击角标查看上次读数）。
   - Antigravity 需能运行 `agy usage --json`。
   - Grok 仅支持 [Grok Build CLI 2.x（Unified）](https://docs.grok.com/build/whats-new)。从 1.x 升级可运行 `grok update --channel unified`，登录后用 `grok usage --json` 确认能读取订阅额度。
-- **选区用量分析**：Codex 支持按会话预估周额度。Antigravity（AGY）按模型组记录周余量，选区内的会话和 Token 统计覆盖默认 WSL 的全部 AGY 模型，详见 [用量分析口径与隐私说明](manual/usage-analysis.md)。
+- **选区用量分析**：Codex 支持按会话预估周额度。Antigravity（AGY）按模型组记录周余量，Grok 按套餐记录周或月余量。两者均可查看默认 WSL 中按会话、项目和模型汇总的消息与 Token，详见 [用量分析口径与隐私说明](manual/usage-analysis.md)。
 
 ## 隐私、排障与诊断
 
-- **本地数据**：保存在 `%APPDATA%\dev.lingsamuel.codexweeklyoverlay\weekly.sqlite3`（最近 90 天额度历史与按需建立的用量索引），不保存聊天正文、工具输出、会话标题或登录凭证，不上传本地数据。
+- **本地数据**：保存在 `%APPDATA%\dev.lingsamuel.codexweeklyoverlay\weekly.sqlite3`（额度历史与按需建立的用量索引默认不限天数，可设置保留期限），不保存聊天正文、工具输出、会话标题或登录凭证，不上传本地数据。
 - **连接异常**：先在目标环境确认 `codex --version` 可运行且已登录（WSL 另需 `python3 --version`）；离线时沿用当前实例最后一次成功读数。
 - **只读诊断**（自动退出，报告不含凭证、账号 ID 或会话内容）：
   - 额度：`CodexWeekly.exe --diagnose C:\path\quota.json [--source windows|wsl --distro <名称>]`

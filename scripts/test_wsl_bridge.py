@@ -95,6 +95,37 @@ for line in sys.stdin.buffer:
             self.assertEqual(db.execute('SELECT preview FROM conversation_summaries').fetchone(), ('private-body',))
             db.close()
 
+    def test_grok_logs_only_return_attribution_and_distinguish_forks_from_children(self):
+        with tempfile.TemporaryDirectory(dir=MODULE.parent.parent) as root:
+            home = pathlib.Path(root) / '.grok'
+            sessions = home / 'sessions' / 'workspace'
+            for name in ('root', 'child', 'fork', 'empty'):
+                folder = sessions / name
+                folder.mkdir(parents=True)
+                summary = {'info': {'id': name, 'cwd': '/project/src'}, 'git_root_dir': '/project',
+                           'session_summary': 'private body', 'num_chat_messages': 1}
+                if name == 'fork':
+                    summary.update(session_kind='fork', parent_session_id='root', forked_at='2026-01-01T00:00:00Z')
+                if name == 'child':
+                    summary.update(session_kind='subagent')
+                (folder / 'summary.json').write_text(json.dumps(summary))
+                if name != 'empty':
+                    (folder / 'updates.jsonl').write_text('private body')
+            child = sessions / 'root' / 'subagents' / 'agent'
+            child.mkdir(parents=True)
+            (child / 'meta.json').write_text(json.dumps({
+                'child_session_id': 'child', 'parent_session_id': 'root', 'prompt': 'private prompt'}))
+            with patch.dict(os.environ, {'GROK_HOME': str(home)}), self.start_bridge('', arguments=['--grok-logs']) as bridge:
+                data, errors = bridge.communicate(timeout=5)
+            self.assertEqual(bridge.returncode, 0, errors.decode())
+            self.assertNotIn(b'private', data)
+            result = json.loads(data)
+            self.assertFalse(result['incomplete'])
+            self.assertEqual(set(result['sessions']), {'root', 'child', 'fork'})
+            self.assertEqual(result['sessions']['child']['parent'], 'root')
+            self.assertNotIn('parent', result['sessions']['fork'])
+            self.assertEqual(result['sessions']['root']['project'], 'project')
+
     def test_usage_home_returns_resolved_codex_directory_without_starting_codex(self):
         with tempfile.TemporaryDirectory(dir=MODULE.parent.parent) as root:
             home = pathlib.Path(root)

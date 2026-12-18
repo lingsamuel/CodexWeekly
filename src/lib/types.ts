@@ -2,6 +2,7 @@ export interface Settings {
   source: 'wsl' | 'windows';
   distro: string;
   pollIntervalSecs: number;
+  historyRetentionDays: number | null;
   autoStartWeeklyWindow: boolean;
   antigravityEnabled: boolean;
   antigravityPool: string;
@@ -84,6 +85,7 @@ export interface UsageResult {
   unassignedTokens: number;
   unknownUnassignedTokens?: number;
   incomplete: boolean;
+  quotaOnly?: boolean;
   quotaUsed: number | null;
   quotaPartial: boolean;
 }
@@ -107,6 +109,7 @@ export interface OverlayHitRegion {
 export interface AppSnapshot {
   sourceRevision: number;
   historyRevision: number;
+  historyStart: number | null;
   sessions: SessionCounts | null;
   sessionError: string | null;
   quota: QuotaSample | null;

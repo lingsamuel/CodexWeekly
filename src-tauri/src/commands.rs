@@ -1,7 +1,8 @@
 use crate::{
     overlay_input::HitRegion,
     source,
-    state::{broadcast, history_cutoff, now, AppSnapshot, AppState},
+    state::{broadcast, now, AppSnapshot, AppState},
+    subscriptions::Provider,
     windows,
 };
 use limit_core::{
@@ -21,51 +22,71 @@ pub fn get_history(
     start: i64,
     end: i64,
     revision: u64,
+    provider: Option<Provider>,
     pool: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<HistoryPoint>, String> {
     let data = state.lock()?;
-    let key = if let Some(pool) = pool {
-        let Some(source) = data.antigravity_source(revision, &pool) else {
-            return Ok(Vec::new());
-        };
-        Store::antigravity_key(source.cache_key(), &pool)
-    } else {
-        let Some(quota) = data
-            .quota
-            .as_ref()
-            .filter(|_| data.history_revision == revision)
-        else {
-            return Ok(Vec::new());
-        };
-        quota.account_key.clone()
+    let Some((source, id)) = data.history_source(provider, revision, pool.as_deref()) else {
+        return Ok(Vec::new());
     };
+    let key = match provider {
+        Some(provider) => Store::subscription_key(&provider.source_key(source), id),
+        None => id.to_owned(),
+    };
+    let now = now();
     data.store
-        .history(&key, start.max(history_cutoff()), end.min(now()))
+        .history(
+            &key,
+            start.max(data.preferences.settings.history_cutoff(now)),
+            end.min(now),
+        )
         .map_err(|_| "无法读取本地历史，请检查应用数据目录。".into())
 }
 
 #[tauri::command]
-pub fn update_settings(
+pub async fn update_settings(
     settings: Settings,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AppSnapshot, String> {
     settings.validate()?;
+    // 等已有分析结束后再清理，防止旧扫描在清理之后重新写回超期事件。
+    let retention_changed = state.lock()?.preferences.settings.history_retention_days
+        != settings.history_retention_days;
+    let _scan = if retention_changed {
+        Some(crate::usage::INDEX_LOCK.lock().await)
+    } else {
+        None
+    };
     let mut data = state.lock()?;
-    // 仅调整悬浮窗时保留连接、轮播状态和当前历史分段。
+    // 仅调整显示或保留期限时保留连接、轮播状态和当前历史分段。
     let display_only = settings
         == Settings {
             show_five_hour_quota: settings.show_five_hour_quota,
             show_weekly_quota: settings.show_weekly_quota,
             five_hour_share: settings.five_hour_share,
+            history_retention_days: settings.history_retention_days,
             ..data.preferences.settings.clone()
         };
     let mut preferences = data.preferences.clone();
     preferences.settings = settings;
-    data.store
-        .save_preferences(&preferences)
-        .map_err(|_| "设置保存失败，请检查应用数据目录。".to_string())?;
+    if retention_changed {
+        let now = now();
+        data.store
+            .update_retention(&preferences, now)
+            .map_err(|_| "保留期限保存失败，请检查应用数据目录。".to_string())?;
+        data.history_revision += 1;
+        let cutoff = preferences.settings.history_cutoff(now);
+        for item in &mut data.subscriptions {
+            item.update_retention(cutoff);
+        }
+        state.subscription_refresh.send_replace(());
+    } else {
+        data.store
+            .save_preferences(&preferences)
+            .map_err(|_| "设置保存失败，请检查应用数据目录。".to_string())?;
+    }
     for item in &mut data.subscriptions {
         if !item.enabled(&preferences.settings) {
             item.reset();

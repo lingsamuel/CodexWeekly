@@ -18,6 +18,8 @@ pub(super) struct LogState {
     pub last_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agy_steps: Option<u64>,
+    // 旧版断点没有记录索引下界，曾跳过 90 天前的事件，首次使用时需要重读。
+    pub indexed_from: Option<i64>,
     has_responses: bool,
     previous: Option<i64>,
     // 旧协议的消息和累计快照只有轮次边界，没有自己的 turn_id。
@@ -132,11 +134,11 @@ fn millis(time: &str) -> Option<i64> {
 }
 
 impl LogState {
-    pub fn antigravity(thread: String) -> Self {
+    pub fn subscription(thread: String, agy: bool) -> Self {
         Self {
             thread,
             included: true,
-            agy_steps: Some(0),
+            agy_steps: agy.then_some(0),
             ..Self::default()
         }
     }
@@ -203,21 +205,20 @@ impl LogState {
         } else {
             self.parse_event(line, position)
         };
-        match parsed {
-            Ok(event) => event,
-            Err(()) => {
-                let time = self.last_ms.or(self.created)?;
-                Some(LogEntry::Activity(Event {
-                    turn: None,
-                    reported_model: None,
-                    key: format!("gap:{time}"),
-                    time,
-                    message: false,
-                    missing: true,
-                    usage: Tokens::default(),
-                }))
-            }
-        }
+        parsed.unwrap_or_else(|()| self.gap())
+    }
+
+    pub fn gap(&self) -> Option<LogEntry> {
+        let time = self.last_ms.or(self.created)?;
+        Some(LogEntry::Activity(Event {
+            turn: None,
+            reported_model: None,
+            key: format!("gap:{time}"),
+            time,
+            message: false,
+            missing: true,
+            usage: Tokens::default(),
+        }))
     }
 
     /// 新协议每次响应还会发出累计快照，两种记录不可叠加。

@@ -1,6 +1,6 @@
 use limit_core::{
     settings::{Settings, SourceKind},
-    store::usage::AntigravityLogs,
+    store::usage::SubscriptionLogs,
 };
 use std::{
     env,
@@ -88,13 +88,13 @@ impl CodexSource {
         Ok(Self::wsl_path(distro, &home))
     }
 
-    /// 不经过 Codex daemon，始终由当前 AGY 发行版提供目录与会话归属。
-    pub(crate) async fn antigravity_logs(&self) -> Option<AntigravityLogs> {
+    /// 不经过 Codex daemon，始终由当前订阅发行版提供目录与会话归属。
+    pub(crate) async fn subscription_logs(&self, argument: &str) -> Option<SubscriptionLogs> {
         let Self::Wsl { distro, .. } = self else {
             return None;
         };
         let mut logs = self
-            .wsl_usage_data::<AntigravityLogs>(distro, "--antigravity-logs")
+            .wsl_usage_data::<SubscriptionLogs>(distro, argument)
             .await
             .ok()??;
         let home = logs.home.to_str().filter(|path| path.starts_with('/'))?;

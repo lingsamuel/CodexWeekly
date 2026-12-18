@@ -186,10 +186,11 @@ fn record_quota(
         data.history_revision += 1;
         data.activation = None;
     }
+    let cutoff = data.preferences.settings.history_cutoff(now());
     let persisted = data
         .store
         .record_for_source(source.cache_key(), quota, data.next_sample_starts_segment)
-        .and_then(|_| data.store.prune(crate::state::history_cutoff()));
+        .and_then(|_| data.store.prune(cutoff));
     if persisted.is_err() {
         data.status = "offline";
         data.next_sample_starts_segment = true;

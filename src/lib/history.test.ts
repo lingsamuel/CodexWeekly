@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { adjustHistoryWindow, historyDomain, historyIndexAt, historyWindow, orderedHistory } from './history.ts';
+import { adjustHistoryWindow, historyDomain, historyIndexAt, historySpanHours, historyWindow, orderedHistory } from './history.ts';
 import type { HistoryPoint } from './types.ts';
 const point = (recordedAt: number, remainingPercent = 73, segment = 'a'): HistoryPoint => ({ recordedAt, remainingPercent, segment, resetsAt: null, windowMinutes: 10080 });
 
@@ -50,41 +50,52 @@ test('截图中的多段平台与单点按时间进入同一条曲线', () => {
 
 const now = 1_800_000_123;
 const day = 86400;
+const span = 90 * 24;
+
+test('保留期限可短于预设，不限时可浏览跨年记录', () => {
+  assert.equal(historySpanHours(now, null, null), 30 * 24);
+  const all = historySpanHours(now, now - 400 * day - 1, null);
+  assert.equal(all, 401 * 24);
+  assert.equal(adjustHistoryWindow(historyWindow(24, null, now, all), 'move', -all, now, all).start, now - 401 * day);
+  const limited = historySpanHours(now, now - 400 * day, 2);
+  assert.equal(limited, 48);
+  assert.deepEqual(historyWindow(720, now - day * 100, now, limited), { start: now - 2 * day, end: now });
+});
 test('3 天窗口向左平移 5 天，保持 72 小时，普通刷新只推动最新窗口', () => {
-  const latest = historyWindow(72, null, now);
-  const earlier = adjustHistoryWindow(latest, 'move', -120, now);
+  const latest = historyWindow(72, null, now, span);
+  const earlier = adjustHistoryWindow(latest, 'move', -120, now, span);
   assert.deepEqual(earlier, { start: now - 8 * day, end: now - 5 * day });
-  assert.deepEqual(historyWindow(72, earlier.end, now + 61), earlier);
-  assert.deepEqual(historyWindow(72, null, now + 61), { start: latest.start + 61, end: latest.end + 61 });
+  assert.deepEqual(historyWindow(72, earlier.end, now + 61, span), earlier);
+  assert.deepEqual(historyWindow(72, null, now + 61, span), { start: latest.start + 61, end: latest.end + 61 });
 });
 
-test('拖动两端仅改变对应边界，最多 90 天，最少 1 小时', () => {
-  const range = historyWindow(72, now - 5 * day, now);
-  assert.deepEqual(adjustHistoryWindow(range, 'start', 100, now), { start: range.end - 3600, end: range.end });
-  assert.deepEqual(adjustHistoryWindow(range, 'end', -100, now), { start: range.start, end: range.start + 3600 });
-  const expanded = adjustHistoryWindow(range, 'end', 500, now);
+test('拖动两端仅改变对应边界，保留期设为 90 天，最少 1 小时', () => {
+  const range = historyWindow(72, now - 5 * day, now, span);
+  assert.deepEqual(adjustHistoryWindow(range, 'start', 100, now, span), { start: range.end - 3600, end: range.end });
+  assert.deepEqual(adjustHistoryWindow(range, 'end', -100, now, span), { start: range.start, end: range.start + 3600 });
+  const expanded = adjustHistoryWindow(range, 'end', 500, now, span);
   assert.deepEqual(expanded, { start: range.start, end: now });
-  assert.deepEqual(adjustHistoryWindow(expanded, 'start', -3000, now), { start: now - 90 * day, end: now });
+  assert.deepEqual(adjustHistoryWindow(expanded, 'start', -3000, now, span), { start: now - 90 * day, end: now });
 });
 
 test('平移到保留期边界仍保持宽度，边界随时间前进', () => {
-  const range = historyWindow(72, null, now);
-  const first = adjustHistoryWindow(range, 'move', -2400, now);
+  const range = historyWindow(72, null, now, span);
+  const first = adjustHistoryWindow(range, 'move', -2400, now, span);
   assert.deepEqual(first, { start: now - 90 * day, end: now - 87 * day });
-  assert.deepEqual(adjustHistoryWindow(first, 'move', 2400, now), range);
-  assert.deepEqual(historyWindow(72, first.end, now + 61), { start: first.start + 61, end: first.end + 61 });
+  assert.deepEqual(adjustHistoryWindow(first, 'move', 2400, now, span), range);
+  assert.deepEqual(historyWindow(72, first.end, now + 61, span), { start: first.start + 61, end: first.end + 61 });
 });
 
 test('刷新后时钟有分钟偏差，缩放至两端仍能贴边并保留整小时宽度', () => {
-  const range = historyWindow(72, now - 5 * day, now);
+  const range = historyWindow(72, now - 5 * day, now, span);
   const later = now + 61;
-  assert.deepEqual(adjustHistoryWindow(range, 'end', 2160, later), historyWindow(8 * 24, null, later));
-  assert.deepEqual(adjustHistoryWindow(range, 'start', -2160, later), { start: later - 90 * day, end: later - 5 * day });
-  assert.deepEqual(adjustHistoryWindow(range, 'end', 0, later), range);
+  assert.deepEqual(adjustHistoryWindow(range, 'end', 2160, later, span), historyWindow(8 * 24, null, later, span));
+  assert.deepEqual(adjustHistoryWindow(range, 'start', -2160, later, span), { start: later - 90 * day, end: later - 5 * day });
+  assert.deepEqual(adjustHistoryWindow(range, 'end', 0, later, span), range);
 });
 
 test('指定窗口不按当前采样的跨度收缩，首尾裁切点仍能悬停', () => {
-  const range = historyWindow(72, now - 5 * day, now);
+  const range = historyWindow(72, now - 5 * day, now, span);
   const points = [point(range.start + 100, 60), point(range.start + 500, 50)];
   assert.deepEqual(historyDomain(points, 72, range.end, false), range);
   const plateau = [range.start, range.end].map(at => ({ ...point(at, 80), clipped: true }));

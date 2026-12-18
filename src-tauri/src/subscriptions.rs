@@ -1,19 +1,18 @@
 use crate::{
     source::{wsl_bridge, CodexSource},
-    state::{broadcast, history_cutoff, now, AppData, AppState},
+    state::{broadcast, now, AppData, AppState},
 };
 use limit_core::{
-    quota::WEEK_MINUTES,
     settings::Settings,
     store::Store,
     subscriptions::{parse_antigravity, parse_grok, QuotaGroup},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{process::Stdio, time::Duration};
 use tauri::{AppHandle, Manager};
 use tokio::io::AsyncReadExt;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Provider {
     Antigravity,
@@ -21,6 +20,15 @@ pub(crate) enum Provider {
 }
 
 impl Provider {
+    /// 额度与日志共用来源前缀，沿用已发布的 AGY 历史键。
+    pub fn source_key(self, source: &CodexSource) -> String {
+        let prefix = match self {
+            Self::Antigravity => "agy",
+            Self::Grok => "grok",
+        };
+        format!("{prefix}:{}", source.cache_key())
+    }
+
     fn argument(self) -> &'static str {
         match self {
             Self::Antigravity => "--antigravity-usage",
@@ -73,20 +81,30 @@ impl SubscriptionSnapshot {
         self.revision = revision;
     }
 
-    fn select_source(&mut self, source: Option<CodexSource>, store: &Store) {
+    fn select_source(&mut self, source: Option<CodexSource>, store: &Store, cutoff: i64) {
         self.reset();
-        if let (Provider::Antigravity, Some(instance)) = (self.provider, &source) {
-            match store.antigravity_history_groups(instance.cache_key(), history_cutoff()) {
+        if let Some(instance) = &source {
+            match store.subscription_history_groups(&self.provider.source_key(instance), cutoff) {
                 Ok(groups) => self.history_groups = groups,
-                Err(_) => self.history_error = Some("无法恢复 AGY 额度历史。".into()),
+                Err(_) => self.history_error = Some("无法恢复本地额度历史。".into()),
             }
         }
         self.source = source;
     }
 
-    /// 历史组与实时轮播分开维护。短窗不能代替缺失的周余量。
-    fn record_history(&mut self, store: &Store, groups: &[QuotaGroup]) {
-        let (Provider::Antigravity, Some(source)) = (self.provider, &self.source) else {
+    pub fn update_retention(&mut self, cutoff: i64) {
+        self.revision += 1;
+        self.retain_history(cutoff);
+    }
+
+    fn retain_history(&mut self, cutoff: i64) {
+        self.history_groups
+            .retain(|g| g.primary().is_some_and(|s| s.recorded_at >= cutoff));
+    }
+
+    /// 历史组与实时轮播分开维护。未接入会话分析的订阅也会记录主周期。
+    fn record_history(&mut self, store: &Store, groups: &[QuotaGroup], cutoff: i64) {
+        let Some(source) = &self.source else {
             return;
         };
         let previous = if self.status == "online" && self.history_error.is_none() {
@@ -95,25 +113,16 @@ impl SubscriptionSnapshot {
             &[]
         };
         if store
-            .record_antigravity(source.cache_key(), groups, previous)
-            .and_then(|_| store.prune(history_cutoff()))
+            .record_subscription(&self.provider.source_key(source), groups, previous)
+            .and_then(|_| store.prune(cutoff))
             .is_err()
         {
-            self.history_error = Some("AGY 额度已读取，但本地历史保存失败。".into());
+            self.history_error = Some("额度已读取，但本地历史保存失败。".into());
             return;
         }
         self.history_error = None;
-        let cutoff = history_cutoff();
-        self.history_groups
-            .retain(|g| g.windows.iter().any(|s| s.recorded_at >= cutoff));
-        for group in groups {
-            if !group
-                .windows
-                .iter()
-                .any(|s| s.window_minutes == WEEK_MINUTES)
-            {
-                continue;
-            }
+        self.retain_history(cutoff);
+        for group in groups.iter().filter(|g| g.primary().is_some()) {
             if let Some(old) = self.history_groups.iter_mut().find(|g| g.id == group.id) {
                 old.clone_from(group);
             } else {
@@ -132,30 +141,40 @@ impl SubscriptionSnapshot {
 
 impl AppData {
     /// 历史和选区只能访问当前默认发行版已采集的模型组，不接受前端提供的目录或账号键。
-    pub fn antigravity_source(&self, revision: u64, pool: &str) -> Option<&CodexSource> {
-        let agy = self
-            .subscriptions
-            .iter()
-            .find(|s| matches!(s.provider, Provider::Antigravity))?;
-        if !agy.enabled(&self.preferences.settings)
-            || agy.revision != revision
-            || !agy.history_groups.iter().any(|g| g.id == pool)
-        {
+    pub fn history_source(
+        &self,
+        provider: Option<Provider>,
+        revision: u64,
+        pool: Option<&str>,
+    ) -> Option<(&CodexSource, &str)> {
+        let Some(provider) = provider else {
+            if pool.is_some() || self.history_revision != revision {
+                return None;
+            }
+            return Some((self.source.as_ref()?, &self.quota.as_ref()?.account_key));
+        };
+        let subscription = self.subscriptions.iter().find(|s| s.provider == provider)?;
+        if !subscription.enabled(&self.preferences.settings) || subscription.revision != revision {
             return None;
         }
-        agy.source.as_ref()
+        let pool = pool?;
+        let group = subscription.history_groups.iter().find(|g| g.id == pool)?;
+        Some((subscription.source.as_ref()?, &group.id))
     }
 }
 
-pub(crate) fn initial_snapshots() -> [SubscriptionSnapshot; 2] {
-    [Provider::Antigravity, Provider::Grok].map(SubscriptionSnapshot::new)
+const PROVIDERS: &[Provider] = &[Provider::Antigravity, Provider::Grok];
+
+pub(crate) fn initial_snapshots() -> Vec<SubscriptionSnapshot> {
+    PROVIDERS
+        .iter()
+        .copied()
+        .map(SubscriptionSnapshot::new)
+        .collect()
 }
 
 pub(crate) fn start(app: AppHandle) {
-    for (index, provider) in [Provider::Antigravity, Provider::Grok]
-        .into_iter()
-        .enumerate()
-    {
+    for (index, &provider) in PROVIDERS.iter().enumerate() {
         tauri::async_runtime::spawn(collect(app.clone(), index, provider));
     }
 }
@@ -183,7 +202,11 @@ async fn collect(app: AppHandle, index: usize, provider: Provider) {
                 }
                 let changed = snapshot.source.as_ref() != source.as_ref().ok();
                 if changed {
-                    snapshot.select_source(source.as_ref().ok().cloned(), &data.store);
+                    snapshot.select_source(
+                        source.as_ref().ok().cloned(),
+                        &data.store,
+                        data.preferences.settings.history_cutoff(now()),
+                    );
                 }
                 (snapshot.revision, changed)
             };
@@ -204,7 +227,11 @@ async fn collect(app: AppHandle, index: usize, provider: Provider) {
                 if snapshot.revision == revision && snapshot.enabled(&data.preferences.settings) {
                     match result {
                         Ok(groups) => {
-                            snapshot.record_history(&data.store, &groups);
+                            snapshot.record_history(
+                                &data.store,
+                                &groups,
+                                data.preferences.settings.history_cutoff(now()),
+                            );
                             snapshot.groups = groups;
                             snapshot.status = "online";
                             snapshot.error = None;

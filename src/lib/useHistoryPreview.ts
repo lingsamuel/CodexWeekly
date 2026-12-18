@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { getHistory } from './api';
 import type { historyWindow } from './history';
-import type { HistoryPoint } from './types';
+import type { HistoryPoint, SubscriptionSnapshot } from './types';
 
 type Range = ReturnType<typeof historyWindow>;
 
@@ -16,7 +16,7 @@ function matches(a: Range, b: Range) {
 }
 
 /** 每次拖动只允许一个预览请求在途。松手可复用同一范围的读取，取消则直接丢弃。 */
-export function useHistoryPreview(revision: number, pool?: string) {
+export function useHistoryPreview(revision: number, provider?: SubscriptionSnapshot['provider'], pool?: string) {
   const [preview, setPreview] = useState<{ range: Range; points: HistoryPoint[] } | null>(null);
   const drag = useRef<PreviewDrag | null>(null);
   const committed = useRef<PreviewDrag['last']>(null);
@@ -34,7 +34,7 @@ export function useHistoryPreview(revision: number, pool?: string) {
     // 同一帧或同一次读取期间只更新目标。持续移动时逐次展示读完的曲线，不等待鼠标停下。
     session.frame = requestAnimationFrame(async () => {
       const range = session.target;
-      const data = getHistory(range.start, range.end, revision, pool);
+      const data = getHistory(range.start, range.end, revision, provider, pool);
       session.last = { range, data };
       try {
         const points = await data;
@@ -68,7 +68,7 @@ export function useHistoryPreview(revision: number, pool?: string) {
   function readWindow(range: Range) {
     const last = committed.current;
     committed.current = null;
-    return last && matches(last.range, range) ? last.data : getHistory(range.start, range.end, revision, pool);
+    return last && matches(last.range, range) ? last.data : getHistory(range.start, range.end, revision, provider, pool);
   }
 
   function finishRead() {

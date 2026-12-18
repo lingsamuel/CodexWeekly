@@ -15,23 +15,23 @@
   - 会话状态（`activity.rs`）：每 15 秒通过现有 daemon 读取，不主动拉起新 daemon；无 daemon 时隐藏气泡，不影响额度圆环。
   - 用量目录复用（`usage.rs`）：WSL 优先复用当前活连接在 daemon 初始化时返回的 `codexHome`；来源切换后失效，取不到时回退桥接 shell 解析。
 - **多订阅采集（`subscriptions.rs`）**：Antigravity 与 Grok 固定走系统默认 WSL 发行版，与 Codex 来源和故障完全隔离。
-  - Grok 仅支持 Grok Build CLI 2.x（Unified），通过不带会话 ID 的 `grok usage --json` 读取订阅额度。由 CLI 管理登录和后台服务，采集失败时标记离线，不回退到旧版 ACP 接口。读数仅保留在进程内。
+  - Grok 仅支持 Grok Build CLI 2.x（Unified），通过不带会话 ID 的 `grok usage --json` 读取订阅额度。由 CLI 管理登录和后台服务，采集失败时标记离线，不回退到旧版 ACP 接口。周、月读数按实际周期分别保存。订阅自动记录主周期，日志分析单独注册，详见[多提供商用量设计](provider-usage.md)。
   - AGY 通过 `agy usage --json` 读取额度，按发行版和组独立保存周曲线。选区分析按需读取默认 WSL 的会话日志，详见 [Antigravity 额度趋势与选区分析](antigravity-usage.md)。
 - **并发与修订序号**：`AppState` 维护来源/历史切换序号；异步采样、历史曲线与选区用量返回时必须匹配当前序号，防止快速切换 `A → B → A` 时旧响应回写界面或数据库。
 
 ## SQLite 存储契约
 
-文件路径：`%APPDATA%\dev.lingsamuel.codexweeklyoverlay\weekly.sqlite3`，当前 `PRAGMA user_version = 3`，历史与用量事件均保留最近 90 天。
+文件路径：`%APPDATA%\dev.lingsamuel.codexweeklyoverlay\weekly.sqlite3`，当前 `PRAGMA user_version = 3`，所有提供商的历史与用量事件由 `historyRetentionDays` 统一控制，缺省或 null 表示不限。缩短期限时保存与清理同一事务提交，放宽后按需重建索引。
 
 | 表 | 职责 |
 | --- | --- |
-| `samples` | 按 Codex 账号哈希或 `agy:<发行版 ID>:<组 ID>` 存储合并后的周额度同值段（首次观测与最后确认时间、原始精度余量、窗口长度）。 |
+| `samples` | 按 Codex 账号哈希、`agy:<发行版 ID>:<组 ID>` 或 `grok:<发行版 ID>:<周期>` 存储主周期额度同值段（首次观测与最后确认时间、原始精度余量、窗口长度）。 |
 | `weekly_observations` | 周窗口激活判定所需的近期观测证据（独立于同值合并）。 |
 | `source_latest` | 各实例最后一次成功同步的读数与重置时间，用于离线回显。 |
 | `personal_account_links` | 跨版本个人账号 ID 与登录邮箱映射，使新旧协议延续同一条曲线（组织工作区按工作区 ID 隔离）。 |
 | `weekly_activation` | 各账号每轮滚动重置的自动启动状态与尝试计数（持久化防重启丢失）。 |
 | `preferences` | 单行 JSON 设置（刷新间隔、来源、悬浮窗窗口/占比、开关、保存的悬浮窗位置等）。 |
-| `usage_logs` / `usage_events` / `usage_turns` / `usage_boundaries` | Codex 按来源与账号、AGY 按 `agy:<发行版 ID>` 建立的会话日志增量索引（文件偏移、去重响应事件、轮次模型/档位配置、续聊边界）。不存聊天正文、工具输出、标题或凭证。 |
+| `usage_logs` / `usage_events` / `usage_turns` / `usage_boundaries` | Codex 按来源与账号、其他订阅按 `<提供商前缀>:<发行版 ID>` 建立的会话日志增量索引（文件偏移、去重响应事件、轮次模型/档位配置、续聊边界）。不存聊天正文、工具输出、标题或凭证。 |
 
 ## 悬浮窗几何、恢复与穿透
 

@@ -1,24 +1,24 @@
 use super::{quota_row, sample_row, ParsedQuota, Store};
-use crate::{quota::WEEK_MINUTES, subscriptions::QuotaGroup};
+use crate::subscriptions::QuotaGroup;
 use rusqlite::{params, OptionalExtension};
 
 impl Store {
-    /// Codex 账号键是十六进制散列。AGY 无账号标识，按发行版和额度池独立记录。
-    pub fn antigravity_key(source: &str, pool: &str) -> String {
-        format!("agy:{source}:{pool}")
+    /// Codex 账号键是十六进制散列。订阅来源键包含提供商前缀与发行版 ID。
+    pub fn subscription_key(source: &str, pool: &str) -> String {
+        format!("{source}:{pool}")
     }
 
     /// 仅用于趋势页离线回显，不把旧组放回实时额度轮播。
-    pub fn antigravity_history_groups(
+    pub fn subscription_history_groups(
         &self,
         source: &str,
         cutoff: i64,
     ) -> rusqlite::Result<Vec<QuotaGroup>> {
-        let prefix = Self::antigravity_key(source, "");
+        let prefix = Self::subscription_key(source, "");
         let mut stmt = self.connection.prepare(
             "SELECT substr(account_key,length(?1)+1),last_at,remaining_percent,last_resets_at,window_minutes
              FROM samples WHERE substr(account_key,1,length(?1))=?1 AND last_at>=?2
-             GROUP BY account_key HAVING recorded_at=max(recorded_at)")?;
+             GROUP BY account_key HAVING recorded_at=max(recorded_at) ORDER BY last_at DESC")?;
         let rows = stmt.query_map(params![prefix, cutoff], |row| {
             let id: String = row.get(0)?;
             Ok(QuotaGroup {
@@ -31,7 +31,7 @@ impl Store {
     }
 
     /// 上次成功且连续采集的组才可续段。缺组、停采和断线都从新段开始。
-    pub fn record_antigravity(
+    pub fn record_subscription(
         &self,
         source: &str,
         groups: &[QuotaGroup],
@@ -40,19 +40,15 @@ impl Store {
         let tx = self.connection.unchecked_transaction()?;
         let interval = self.preferences()?.settings.poll_interval_secs as i64;
         for group in groups {
-            let Some(sample) = group
-                .windows
-                .iter()
-                .find(|s| s.window_minutes == WEEK_MINUTES)
-            else {
+            let Some(sample) = group.primary() else {
                 continue;
             };
-            let disconnected = !previous.iter().any(|g| {
-                g.id == group.id && g.windows.iter().any(|s| s.window_minutes == WEEK_MINUTES)
-            });
+            let disconnected = !previous
+                .iter()
+                .any(|g| g.id == group.id && g.primary().is_some());
             self.record_sample(
                 &ParsedQuota {
-                    account_key: Self::antigravity_key(source, &group.id),
+                    account_key: Self::subscription_key(source, &group.id),
                     personal_email_key: None,
                     sample: sample.clone(),
                 },
@@ -141,12 +137,12 @@ impl Store {
         let current = &quota.sample;
         let db = &self.connection;
         let mut segment = current.recorded_at;
-        // Codex 切换账号会断段；AGY 各池并行采集，只与同池的上一次读数比较。
-        let agy = quota.account_key.starts_with("agy:");
-        let filter = if agy {
+        // Codex 切换账号会断段；订阅各池并行采集，只与同池的上一次读数比较。
+        let subscription = quota.account_key.contains(':');
+        let filter = if subscription {
             "account_key=?1"
         } else {
-            "account_key NOT GLOB 'agy:*'"
+            "account_key NOT GLOB '*:*'"
         };
         let mut stmt = db.prepare_cached(&format!(
             "SELECT account_key,last_at,remaining_percent,last_resets_at,window_minutes,
@@ -155,7 +151,7 @@ impl Store {
         ))?;
         let previous = stmt
             .query_row(
-                rusqlite::params_from_iter(agy.then_some(&quota.account_key)),
+                rusqlite::params_from_iter(subscription.then_some(&quota.account_key)),
                 |row| {
                     Ok((
                         quota_row(row)?,
@@ -168,7 +164,7 @@ impl Store {
             .optional()?;
 
         // 已有用量时，历史首尾就能证明窗口已启动。只有满额仍需区分固定和滚动重置。
-        if !agy && current.remaining_percent == 100.0 {
+        if !subscription && current.remaining_percent == 100.0 {
             self.record_observation(quota)?;
         }
         if let Some((last, start, poll, id)) = previous {

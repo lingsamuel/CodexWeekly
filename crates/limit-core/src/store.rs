@@ -89,7 +89,7 @@ impl Store {
     pub fn latest(&self) -> rusqlite::Result<Option<ParsedQuota>> {
         self.connection.query_row(
             "SELECT account_key,last_at,remaining_percent,last_resets_at,window_minutes FROM samples
-             WHERE account_key NOT GLOB 'agy:*' ORDER BY recorded_at DESC,rowid DESC LIMIT 1",
+             WHERE account_key NOT GLOB '*:*' ORDER BY recorded_at DESC,rowid DESC LIMIT 1",
             [], quota_row,
         ).optional()
     }
@@ -177,8 +177,26 @@ impl Store {
             .prepare_cached(&format!("{ACCOUNT_HISTORY}{sql}"))
     }
 
+    /// 从已有时间索引取得最早记录。各 Tab 共用时间轴，切换时不截断当前范围。
+    pub fn history_start(&self) -> rusqlite::Result<Option<i64>> {
+        self.connection
+            .query_row("SELECT min(recorded_at) FROM samples", [], |row| row.get(0))
+    }
+
     pub fn prune(&self, before: i64) -> rusqlite::Result<()> {
+        if before == 0 {
+            return Ok(());
+        }
         let transaction = self.connection.unchecked_transaction()?;
+        self.prune_before(&transaction, before)?;
+        transaction.commit()
+    }
+
+    fn prune_before(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        before: i64,
+    ) -> rusqlite::Result<()> {
         transaction.execute(
             "DELETE FROM samples WHERE recorded_at<?1 AND last_at<?1",
             [before],
@@ -194,7 +212,23 @@ impl Store {
         transaction.execute("DELETE FROM usage_events WHERE at_ms<?1", [before * 1000])?;
         self.prune_usage_turns(before * 1000)?;
         transaction.execute("DELETE FROM source_latest WHERE recorded_at<?1", [before])?;
-        transaction.commit()
+        Ok(())
+    }
+
+    /// 保存期限与清理同一事务提交。放宽时只让断点失效，下次分析按需重读原始日志。
+    pub fn update_retention(&self, preferences: &Preferences, now: i64) -> rusqlite::Result<()> {
+        let tx = self.connection.unchecked_transaction()?;
+        let old = self.preferences()?.settings.history_retention_days;
+        let new = preferences.settings.history_retention_days;
+        self.save_preferences(preferences)?;
+        if old.is_some_and(|days| new.is_none_or(|n| n > days)) {
+            tx.execute("UPDATE usage_logs SET position=0", [])?;
+        }
+        let cutoff = preferences.settings.history_cutoff(now);
+        if cutoff > 0 {
+            self.prune_before(&tx, cutoff)?;
+        }
+        tx.commit()
     }
 
     pub fn preferences(&self) -> rusqlite::Result<Preferences> {

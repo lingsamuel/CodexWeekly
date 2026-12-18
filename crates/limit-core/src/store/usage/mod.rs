@@ -1,12 +1,13 @@
 mod antigravity;
 mod estimate;
 mod events;
+mod grok;
 mod index;
 mod resume;
+mod subscriptions;
 
 use super::{HistoryPoint, Store};
 use crate::activity::SessionDetail;
-pub use antigravity::AntigravityLogs;
 pub use estimate::Calibration;
 use events::LogState;
 use rusqlite::params;
@@ -18,6 +19,7 @@ use std::{
     ops::Range,
     path::Path,
 };
+pub use subscriptions::SubscriptionLogs;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -41,6 +43,7 @@ pub struct UsageReport {
     pub unassigned_tokens: i64,
     pub unknown_unassigned_tokens: i64,
     pub incomplete: bool,
+    pub quota_only: bool,
     pub quota_used: Option<f64>,
     pub quota_partial: bool,
     pub calibration: Calibration,
@@ -81,6 +84,24 @@ pub struct UsageBreakdown {
     pub estimated_quota: Option<f64>,
     pub estimated_tokens: i64,
     pub incomplete: bool,
+}
+
+impl UsageReport {
+    fn observed(source: &str, history: &[HistoryPoint], range: &Range<i64>) -> Self {
+        let (quota_used, quota_partial) = Store::quota_change(history, range);
+        Self {
+            source: source.to_owned(),
+            sessions: Vec::new(),
+            unknown: Vec::new(),
+            unassigned_tokens: 0,
+            unknown_unassigned_tokens: 0,
+            incomplete: false,
+            quota_only: false,
+            quota_used,
+            quota_partial,
+            calibration: Calibration::fit(Vec::new()),
+        }
+    }
 }
 
 impl Store {
@@ -128,23 +149,22 @@ impl Store {
         account: &str,
         range: Range<i64>,
         cutoff: i64,
-        agy: Option<&AntigravityLogs>,
+        subscription: Option<&SubscriptionLogs>,
     ) -> Result<UsageReport, UsageError> {
-        let (mut logs, mut incomplete) = match self.index_logs(home, source, cutoff, agy.is_some())
-        {
+        let (mut logs, mut incomplete) = match self.index_logs(home, source, cutoff, subscription) {
             Ok(index) => index,
-            Err(UsageError::Unavailable | UsageError::Io(_)) if agy.is_some() => {
+            Err(UsageError::Unavailable | UsageError::Io(_)) if subscription.is_some() => {
                 (HashMap::new(), true)
             }
             Err(err) => return Err(err),
         };
-        let history = self.history(account, 0, i64::MAX)?;
-        let (quota_used, quota_partial) = Self::quota_change(&history, &range);
-        if let Some(metadata) = agy {
+        let history = if let Some(metadata) = subscription {
             incomplete |= metadata.attach_parents(&mut logs);
+            self.subscription_history(account, &range, cutoff)?
         } else {
             self.retain_account_logs(account, &mut logs)?;
-        }
+            self.history(account, cutoff / 1000, i64::MAX)?
+        };
         let threads = logs
             .values()
             .map(|log| (log.thread.as_str(), log))
@@ -153,28 +173,22 @@ impl Store {
             .iter()
             .map(|(&id, log)| (id, root_thread(log, &threads)))
             .collect::<HashMap<_, _>>();
-        let mut samples = if agy.is_some() {
+        let mut samples = if subscription.is_some() {
             Vec::new()
         } else {
             estimate::samples(&history, cutoff)
         };
+        let mut report = UsageReport::observed(source, &history, &range);
         let totals = self.usage_totals(range, &logs, &roots, &mut samples, &mut incomplete)?;
-        let mut report = UsageReport {
-            source: source.to_owned(),
-            sessions: Vec::new(),
-            unknown: Vec::new(),
-            unassigned_tokens: 0,
-            unknown_unassigned_tokens: 0,
-            incomplete,
-            quota_used,
-            quota_partial,
-            calibration: Calibration::fit(samples),
-        };
+        report.incomplete = incomplete;
+        if !samples.is_empty() {
+            report.calibration = Calibration::fit(samples);
+        }
         let mut groups = HashMap::new();
         for (id, mut entry) in totals {
             let origin = &logs[&id];
             let Some(root) = roots[&id] else {
-                if agy.is_some() || origin.account.is_some() {
+                if subscription.is_some() || origin.account.is_some() {
                     report.unassigned_tokens += entry.total;
                 } else {
                     report.unknown_unassigned_tokens += entry.total;
@@ -183,15 +197,16 @@ impl Store {
                 continue;
             };
             // 账号未知的子代理不能凭父链推定账号。
-            let unknown = agy.is_none() && (origin.account.is_none() || root.account.is_none());
-            if !unknown && agy.is_none() {
+            let unknown =
+                subscription.is_none() && (origin.account.is_none() || root.account.is_none());
+            if !unknown && subscription.is_none() {
                 for part in &mut entry.breakdown {
                     part.estimate(&report.calibration);
                 }
             }
             if origin.parent.is_some() {
-                // AGY 的父子关系来自本次只读摘要，可能在首次索引后才可用。
-                if agy.is_some() {
+                // 订阅的父子关系来自本次只读摘要，可能在首次索引后才可用。
+                if subscription.is_some() {
                     entry.messages = 0;
                     for part in &mut entry.breakdown {
                         part.messages = 0;
@@ -213,11 +228,11 @@ impl Store {
                 }
             }
         }
-        let titles = agy
+        let titles = subscription
             .is_none()
             .then(|| read_titles(home, groups.keys().map(|(_, id)| id.as_str()).collect()));
         for ((unknown, id), mut session) in groups {
-            if let Some(detail) = agy.and_then(|logs| logs.detail(id)) {
+            if let Some(detail) = subscription.and_then(|logs| logs.detail(id)) {
                 session.detail = detail;
             } else if let Some(titles) = &titles {
                 session.detail.title = titles.get(id).cloned();

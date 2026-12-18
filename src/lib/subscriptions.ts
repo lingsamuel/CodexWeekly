@@ -24,6 +24,12 @@ export function selectedQuotaGroup(groups: QuotaGroup[], preference = ''): Quota
     ?? groups[0];
 }
 
+/** 历史仅记录主周期，短窗独立显示，不接续周或月趋势。 */
+export function primaryQuota(group: QuotaGroup) {
+  return group.windows.find(window => window.windowMinutes === WEEK_MINUTES)
+    ?? group.windows.find(window => window.windowMinutes !== FIVE_HOUR_MINUTES);
+}
+
 export function displayedQuotas(snapshot: AppSnapshot): QuotaDisplay[] {
   return [{
     provider: 'codex',
@@ -35,9 +41,7 @@ export function displayedQuotas(snapshot: AppSnapshot): QuotaDisplay[] {
   }, ...(snapshot.subscriptions ?? []).map(({ provider, groups, status, error }) => {
     const selected = selectedQuotaGroup(groups, provider === 'antigravity' ? snapshot.settings.antigravityPool : undefined);
     const windows = selected?.windows ?? [];
-    const primary = windows.find(window => window.windowMinutes === WEEK_MINUTES)
-      ?? windows.find(window => window.windowMinutes !== FIVE_HOUR_MINUTES)
-      ?? windows[0] ?? null;
+    const primary = (selected && primaryQuota(selected)) ?? windows[0] ?? null;
     const short = primary?.windowMinutes === WEEK_MINUTES
       ? windows.find(window => window.windowMinutes === FIVE_HOUR_MINUTES) ?? null
       : null;

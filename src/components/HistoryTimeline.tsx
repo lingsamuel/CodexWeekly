@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react';
 import { dateTime } from '../lib/format';
-import { adjustHistoryWindow, historyHours } from '../lib/history';
+import { adjustHistoryWindow } from '../lib/history';
 import type { historyWindow, WindowPart } from '../lib/history';
 import { Icon } from './Icon';
 
@@ -12,6 +12,7 @@ interface Drag {
   pointerId: number;
   part: WindowPart;
   x: number;
+  historyHours: number;
   hoursPerPixel: number;
   now: number;
   original: Range;
@@ -24,23 +25,24 @@ function duration(hours: number) {
   return [days && `${days} 天`, rest && `${rest} 小时`].filter(Boolean).join(' ');
 }
 
-// 90 天压入窄屏时，一个像素可能跨过数小时。靠近整天的拖动吸附到整天，键盘不吸附。
+// 长时间范围压入窄屏时，一个像素可能跨过数小时。靠近整天的拖动吸附到整天，键盘不吸附。
 function previewAt(drag: Drag, x: number) {
-  const { original, part, hoursPerPixel, now } = drag;
+  const { original, part, hoursPerPixel, historyHours, now } = drag;
   const delta = (x - drag.x) * hoursPerPixel;
   // 先按指针实际位置判断是否已到轨道边界，避免整天吸附吞掉最后几分钟。
   const gap = delta < 0 ? historyHours - (now - original.start) / 3600 : (now - original.end) / 3600;
   const movingOut = delta < 0 ? part !== 'end' : part !== 'start';
   if (delta && movingOut && Math.abs(delta) + hoursPerPixel / 2 >= gap) {
-    return adjustHistoryWindow(original, part, Math.sign(delta) * historyHours, now);
+    return adjustHistoryWindow(original, part, Math.sign(delta) * historyHours, now, historyHours);
   }
   const dayStep = Math.round(delta / 24) * 24;
   const hours = Math.abs(dayStep - delta) <= Math.min(8, hoursPerPixel) ? dayStep : Math.round(delta);
-  return adjustHistoryWindow(original, part, hours, now);
+  return adjustHistoryWindow(original, part, hours, now, historyHours);
 }
 
 /** 只负责浏览历史，不发起用量查询。拖动时锁定时间基准和轨道像素比例。 */
-export function HistoryTimeline({ range, now, onChange, onPreview }: {
+export function HistoryTimeline({ range, now, span, onChange, onPreview }: {
+  span: number;
   range: Range;
   now: number;
   onChange: (hours: number, until: number | null) => void;
@@ -50,6 +52,7 @@ export function HistoryTimeline({ range, now, onChange, onPreview }: {
   const [drag, setDrag] = useState<Drag | null>(null);
   const { start, end } = drag?.preview ?? range;
   const latest = drag?.now ?? now;
+  const historyHours = drag?.historyHours ?? span;
   const first = latest - historyHours * 3600;
   const width = (end - start) / 3600;
   const offset = Math.round((latest - end) / 3600);
@@ -90,7 +93,7 @@ export function HistoryTimeline({ range, now, onChange, onPreview }: {
     if (!event.isPrimary || event.button !== 0 || drag || !track.current) return;
     const pixels = track.current.getBoundingClientRect().width;
     event.currentTarget.setPointerCapture(event.pointerId);
-    setDrag({ pointerId: event.pointerId, part, x: event.clientX, hoursPerPixel: historyHours / pixels,
+    setDrag({ pointerId: event.pointerId, part, x: event.clientX, historyHours, hoursPerPixel: historyHours / pixels,
       now, original: range, preview: range });
   }
 
@@ -106,7 +109,7 @@ export function HistoryTimeline({ range, now, onChange, onPreview }: {
       default: return;
     }
     event.preventDefault();
-    commit(adjustHistoryWindow(range, part, delta, now));
+    commit(adjustHistoryWindow(range, part, delta, now, historyHours));
   }
 
   function slider(part: WindowPart) {
@@ -134,7 +137,7 @@ export function HistoryTimeline({ range, now, onChange, onPreview }: {
       onLostPointerCapture={event => { if (drag?.pointerId === event.pointerId) cancel(); }} />;
   }
 
-  return <div className="history-timeline" role="group" aria-label="浏览最近 90 天">
+  return <div className="history-timeline" role="group" aria-label={`浏览最近 ${duration(historyHours)}`}>
     <div className="timeline-caption">
       <span className="timeline-dates"><Icon name="clock" size={13} />
         <time dateTime={new Date(start * 1000).toISOString()}>{dateTime(start, true)}</time> – <time dateTime={new Date(end * 1000).toISOString()}>{dateTime(end, true)}</time>
@@ -149,6 +152,6 @@ export function HistoryTimeline({ range, now, onChange, onPreview }: {
         {slider('start')}{slider('move')}{slider('end')}
       </div>
     </div>
-    <div className="timeline-ticks" aria-hidden="true"><span>90 天前</span><span>60 天前</span><span>30 天前</span><span>现在</span></div>
+    <div className="timeline-ticks" aria-hidden="true">{[3, 2, 1].map(i => <span key={i}>{duration(historyHours >= 3 * 24 ? Math.round(historyHours * i / 72) * 24 : historyHours * i / 3)}前</span>)}<span>现在</span></div>
   </div>;
 }

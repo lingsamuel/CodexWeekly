@@ -29,7 +29,7 @@ pub struct AppData {
     pub quota: Option<ParsedQuota>,
     pub early_weekly_reset_at: Option<i64>,
     pub codex_short: Option<QuotaSample>,
-    pub subscriptions: [SubscriptionSnapshot; 2],
+    pub subscriptions: Vec<SubscriptionSnapshot>,
     pub status: &'static str,
     pub error: Option<String>,
     pub next_sample_starts_segment: bool,
@@ -53,6 +53,7 @@ pub enum ActivationStatus {
 pub struct AppSnapshot {
     pub source_revision: u64,
     pub history_revision: u64,
+    pub history_start: Option<i64>,
     pub quota: Option<QuotaSample>,
     pub early_weekly_reset_at: Option<i64>,
     pub codex_short: Option<QuotaSample>,
@@ -119,6 +120,7 @@ impl AppState {
         Ok(AppSnapshot {
             source_revision: data.source_revision,
             history_revision: data.history_revision,
+            history_start: data.store.history_start().ok().flatten(),
             quota: data.quota.as_ref().map(|quota| quota.sample.clone()),
             early_weekly_reset_at: data.early_weekly_reset_at,
             codex_short: data.codex_short.clone(),
@@ -162,9 +164,4 @@ pub fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
-}
-
-/// 额度采样与会话事件共用一个以秒计的历史保留边界。
-pub(crate) fn history_cutoff() -> i64 {
-    now() - 90 * 86400
 }

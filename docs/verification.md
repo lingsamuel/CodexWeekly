@@ -18,11 +18,13 @@ python3 -m unittest discover -s scripts -p 'test_*.py'             # WSL 桥接�
 ## 2. 浏览器回归与发布资源 CSP 检查
 
 运行 `node src/tests/browser-check.mjs`（需先完成 `npm run build`）：
-- 验证悬浮窗单/双窗口、时间指针、额外重置、多订阅轮播、会话气泡展开/计时、主面板时间轴实时预览与选区用量分析，以及 Codex / AGY 切换、换组、离线回显和旧请求隔离。
+- 验证悬浮窗单/双窗口、时间指针、额外重置、多订阅轮播、会话气泡展开/计时、主面板时间轴实时预览与选区用量分析，以及 Codex / AGY / Grok 切换、换组或周期、离线回显、旧请求隔离、跨年时间轴和保留期限设置。
 - 校验发布资源在生产 CSP 下违规数为 0、页面运行错误为 0，且自动生成 16384 字节托盘 RGBA。
 - 涉及视觉布局改动时，检查生成的截图（含 100% / 150% 缩放与窄窗口无溢出）。
 
 ## 3. 依赖本地真实数据的可选测试
+
+本机 WSL 安装 Grok Unified 2.x 且有计量记录时，可运行 `cargo test -p limit-core --locked --test grok compare_local_grok_updates -- --ignored --nocapture`。测试只读会话更新流，按唯一轮次 ID 核对输入、缓存、输出与总 Token，不访问生产数据库。
 
 本机 WSL 安装 AGY 且有两份对应的 transcript 时，可运行 `cargo test -p limit-core --locked --test antigravity compare_local_antigravity_transcripts -- --ignored --nocapture`。该项只读本机日志与会话摘要，用内存索引对比完整 transcript 的计数。核对期间避免向测试会话追加消息。
 

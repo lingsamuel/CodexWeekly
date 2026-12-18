@@ -33,7 +33,7 @@ def stop_process_group(process):
 
 
 def apply_shell_environment(output):
-    allowed = {'PATH', 'CODEX_HOME', 'NVM_DIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
+    allowed = {'PATH', 'CODEX_HOME', 'GROK_HOME', 'NVM_DIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
                'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'}
     for entry in output.split(b'\0'):
         key, separator, value = entry.partition(b'=')
@@ -162,6 +162,48 @@ def antigravity_logs():
     return result
 
 
+def grok_logs():
+    """在 WSL 内只读枚举会话归属。逐轮计量由已有 Rust 增量索引读取。"""
+    home = pathlib.Path(os.environ.get('GROK_HOME') or pathlib.Path.home() / '.grok').resolve()
+    sessions = {}
+    parents = {}
+    result = {'home': str(home), 'format': 'grok', 'sessions': sessions, 'incomplete': False}
+    for folder in (home / 'sessions').glob('*/*'):
+        if not folder.is_dir():
+            continue
+        if not (folder / 'updates.jsonl').is_file():
+            # 未发起过请求的空会话也有 summary 和系统消息。
+            events = folder / 'events.jsonl'
+            if (folder / 'usage.json').is_file() or (events.is_file() and events.stat().st_size):
+                result['incomplete'] = True
+            continue
+        try:
+            summary = json.loads((folder / 'summary.json').read_text(encoding='utf-8'))
+            info = summary['info']
+            if info['id'] != folder.name:
+                raise ValueError('session id mismatch')
+            project = summary.get('git_root_dir')
+            sessions[folder.name] = {
+                'title': summary.get('generated_title'), 'directory': info.get('cwd'),
+                'project_id': project, 'project': pathlib.Path(project).name if project else None,
+                'created': summary.get('created_at'), 'forked': summary.get('forked_at'),
+                'kind': summary.get('session_kind'),
+            }
+            # fork 的 parent_session_id 表示继承历史，只有明确的子代理元数据允许合并。
+            for path in (folder / 'subagents').glob('*/meta.json'):
+                link = json.loads(path.read_text(encoding='utf-8'))
+                if link['parent_session_id'] == folder.name:
+                    parents[link['child_session_id']] = folder.name
+        except (OSError, ValueError, KeyError, TypeError):
+            result['incomplete'] = True
+    for child, parent in parents.items():
+        if child in sessions:
+            sessions[child]['parent'] = parent
+        else:
+            result['incomplete'] = True
+    return result
+
+
 def relay_weekly_activation(command, arguments):
     """独立 Codex 目录仅引用已有的文件型登录，临时文件随进程退出清理。"""
     credentials = codex_home() / 'auth.json'
@@ -184,6 +226,9 @@ def main():
             load_shell_environment()
         if '--usage-home' in sys.argv:
             print(json.dumps(str(codex_home())), flush=True)
+            return 0
+        if '--grok-logs' in sys.argv:
+            print(json.dumps(grok_logs()), flush=True)
             return 0
         if '--antigravity-logs' in sys.argv:
             print(json.dumps(antigravity_logs()), flush=True)

@@ -32,7 +32,10 @@ export function Dashboard() {
     || settings.antigravityEnabled !== snapshot.settings.antigravityEnabled
     || settings.antigravityPool !== snapshot.settings.antigravityPool
     || settings.grokEnabled !== snapshot.settings.grokEnabled;
-  const dirty = connectionDirty || settings.showFiveHourQuota !== snapshot.settings.showFiveHourQuota
+  const retention = settings.historyRetentionDays;
+  const previousRetention = snapshot.settings.historyRetentionDays;
+  const shortening = retention != null && retention > 0 && retention < (previousRetention ?? Infinity);
+  const dirty = retention !== previousRetention || connectionDirty || settings.showFiveHourQuota !== snapshot.settings.showFiveHourQuota
     || settings.showWeeklyQuota !== snapshot.settings.showWeeklyQuota
     || settings.fiveHourShare !== snapshot.settings.fiveHourShare;
   const subscriptions = displayedQuotas(snapshot).slice(1);
@@ -51,7 +54,7 @@ export function Dashboard() {
   useEffect(() => { setSettings(snapshot.settings); }, [snapshot.settings.source, snapshot.settings.distro,
     snapshot.settings.pollIntervalSecs, snapshot.settings.autoStartWeeklyWindow,
     snapshot.settings.antigravityEnabled, snapshot.settings.antigravityPool, snapshot.settings.grokEnabled,
-    snapshot.settings.showFiveHourQuota, snapshot.settings.showWeeklyQuota, snapshot.settings.fiveHourShare]);
+    snapshot.settings.showFiveHourQuota, snapshot.settings.showWeeklyQuota, snapshot.settings.fiveHourShare, previousRetention]);
   useEffect(() => {
     if (!available) return;
     let active = true;
@@ -68,7 +71,10 @@ export function Dashboard() {
   function save(event: FormEvent) {
     event.preventDefault();
     if (!Number.isInteger(settings.pollIntervalSecs) || settings.pollIntervalSecs < 30 || settings.pollIntervalSecs > 3600) { setActionError('刷新间隔应为 30～3600 秒的整数。'); return; }
-    void act('save', () => updateSettings(settings), connectionDirty ? '设置已保存，正在刷新。' : '悬浮窗设置已保存。');
+    if (retention != null && (!Number.isInteger(retention) || retention < 1)) { setActionError('保留天数必须是正整数。'); return; }
+    const message = connectionDirty ? '设置已保存，正在刷新。'
+      : retention !== previousRetention ? '设置已保存。' : '悬浮窗设置已保存。';
+    void act('save', () => updateSettings(settings), message);
   }
   function selectSource(value: string) {
     setSettings(current => value === 'windows'
@@ -150,6 +156,20 @@ export function Dashboard() {
         <label className="field interval-field"><span>刷新间隔</span><div className="input-with-unit"><input type="number" min="30" max="3600" step="1" required value={settings.pollIntervalSecs || ''} disabled={!available || busy === 'save'} onChange={event => setSettings(current => ({ ...current, pollIntervalSecs: event.target.valueAsNumber }))} /><span>秒</span></div></label>
         <button className="button button-primary save-button" disabled={!available || !dirty || busy !== null} type="submit">{busy === 'save' ? '保存中…' : '保存设置'}<Icon name="arrow" size={16} /></button>
         </div>
+        <fieldset className="retention-settings" disabled={!available || busy === 'save'}>
+          <label className="field"><span>历史保留期限</span>
+            <select value={retention == null ? 'unlimited' : 'limited'}
+              onChange={event => setSettings(current => ({ ...current, historyRetentionDays: event.target.value === 'limited' ? previousRetention ?? 30 : null }))}>
+              <option value="unlimited">不限</option>
+              <option value="limited">最近指定天数</option>
+            </select>
+          </label>
+          {retention != null && <label className="field interval-field"><span>保留天数</span>
+            <div className="input-with-unit"><input type="number" min="1" step="1" required value={Number.isNaN(retention) ? '' : retention}
+              onChange={event => setSettings(current => ({ ...current, historyRetentionDays: event.target.valueAsNumber }))} /><span>天</span></div>
+          </label>}
+          {shortening && <p role="alert">保存后会清理所有提供商 {retention} 天前的额度历史和用量索引。已清理的额度历史无法恢复，原始会话日志不受影响。</p>}
+        </fieldset>
         <label className="activation-setting"><input type="checkbox" checked={settings.autoStartWeeklyWindow}
           disabled={!available || busy === 'save'} onChange={event => setSettings(current => ({ ...current, autoStartWeeklyWindow: event.target.checked }))} />
           <span>重置后自动启动周额度窗口</span>
@@ -175,7 +195,7 @@ export function Dashboard() {
           </div>
         </fieldset>
         <fieldset className="subscription-settings">
-          <legend>悬浮窗轮播 · 系统默认 WSL</legend>
+          <legend>订阅轮播与历史 · 系统默认 WSL</legend>
           <label className="activation-setting"><input type="checkbox" checked={settings.antigravityEnabled ?? false}
             disabled={!available || busy === 'save'} onChange={event => setSettings(current => ({ ...current, antigravityEnabled: event.target.checked }))} />
             <span>显示 Antigravity 额度</span>

@@ -62,6 +62,7 @@ export function HistoryChart({ points, hours, until, autoFit = true, following =
     };
   }, [validPoints, start, end]);
   const timeLabel = (time: number) => {
+    if (end - start >= 365 * 86400) return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric' }).format(time * 1000);
     if (end - start >= 4 * 86400) return new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' }).format(time * 1000);
     return dateTime(time, end - start > 86400, end - start <= 300 ? 'second' : 'minute');
   };

@@ -1,6 +1,7 @@
 use super::{
     events::{LogEntry, LogState},
-    Store, UsageError,
+    subscriptions::LogFormat,
+    Store, SubscriptionLogs, UsageError,
 };
 use rusqlite::params;
 use sha2::{Digest, Sha256};
@@ -76,7 +77,7 @@ impl Store {
         home: &Path,
         source: &str,
         cutoff: i64,
-        agy: bool,
+        subscription: Option<&SubscriptionLogs>,
     ) -> Result<(HashMap<i64, LogState>, bool), UsageError> {
         let mut logs = self.checkpoints(source)?;
         let mut active = HashMap::new();
@@ -84,10 +85,11 @@ impl Store {
         if home.as_os_str().is_empty() {
             return Err(UsageError::Unavailable);
         }
-        let folders: &[&str] = if agy {
-            &["brain"]
-        } else {
-            &["sessions", "archived_sessions"]
+        let format = subscription.map(|s| s.format);
+        let folders: &[&str] = match format {
+            Some(LogFormat::Antigravity) => &["brain"],
+            Some(LogFormat::Grok) => &["sessions"],
+            None => &["sessions", "archived_sessions"],
         };
         for name in folders {
             let dir = home.join(name);
@@ -116,7 +118,25 @@ impl Store {
                     continue;
                 };
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if agy {
+                if format == Some(LogFormat::Grok) {
+                    if !meta.is_dir() {
+                        continue;
+                    }
+                    if dir.parent() == Some(home) {
+                        dirs.push(path);
+                        continue;
+                    }
+                    path.push("updates.jsonl");
+                    meta = match path.metadata() {
+                        Ok(m) if m.is_file() => m,
+                        Ok(_) => continue,
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        Err(_) => {
+                            incomplete = true;
+                            continue;
+                        }
+                    };
+                } else if format == Some(LogFormat::Antigravity) {
                     // 每个会话只读一份 transcript，跳过 brain 下的其他产物。
                     if !meta.is_dir() {
                         continue;
@@ -143,7 +163,10 @@ impl Store {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos() as i64;
-                let checkpoint = match logs.remove(&name) {
+                let checkpoint = match logs
+                    .remove(&name)
+                    .filter(|c| c.state.indexed_from.is_some_and(|from| from <= cutoff))
+                {
                     Some(c)
                         if c.position > 0 && c.modified == modified && c.position == meta.len() =>
                     {
@@ -160,7 +183,7 @@ impl Store {
                     modified,
                     meta.len(),
                     cutoff,
-                    agy.then_some(name.as_str()),
+                    subscription.map(|logs| (logs, name.as_str())),
                 ) {
                     Ok((mut next, events, replace)) => {
                         let id = self.write_log(source, &name, &mut next, events, replace)?;
@@ -182,7 +205,9 @@ impl Store {
             }
             tx.commit()?;
         }
-        self.prune_usage_turns(cutoff)?;
+        if cutoff > 0 {
+            self.prune_usage_turns(cutoff)?;
+        }
         Ok((active, incomplete))
     }
 
@@ -329,7 +354,7 @@ fn read_changes(
     modified: i64,
     len: u64,
     cutoff: i64,
-    agy_thread: Option<&str>,
+    subscription: Option<(&SubscriptionLogs, &str)>,
 ) -> io::Result<(Checkpoint, Vec<LogEntry>, bool)> {
     let mut file = File::open(path)?;
     let mut position = 0;
@@ -341,8 +366,14 @@ fn read_changes(
         }
     }
     let replace = state.is_none();
-    if let Some(thread) = agy_thread {
-        state.get_or_insert_with(|| LogState::antigravity(thread.to_owned()));
+    let mut grok = None;
+    if let Some((logs, thread)) = subscription {
+        state.get_or_insert_with(|| {
+            LogState::subscription(thread.to_owned(), logs.format == LogFormat::Antigravity)
+        });
+        if logs.format == LogFormat::Grok {
+            grok = Some(logs.fork_time(thread)?);
+        }
     }
     file.seek(SeekFrom::Start(position))?;
     let mut reader = BufReader::with_capacity(256 * 1024, (&mut file).take(len - position));
@@ -356,6 +387,12 @@ fn read_changes(
         }
         position += n as u64;
         if let Some(meta) = state.as_mut() {
+            if let Some(fork) = grok {
+                if super::grok::parse_update(meta, &line, fork, &mut events).is_err() {
+                    events.extend(meta.gap());
+                }
+                continue;
+            }
             // 跨过保留期边界的轮次仍可能在选区内产生消耗，先保留上下文。
             if let Some(entry) = meta.entry(&line, position) {
                 if match &entry {
@@ -377,7 +414,11 @@ fn read_changes(
             }
         }
     }
-    let state = state.ok_or(io::ErrorKind::UnexpectedEof)?;
+    let mut state = state.ok_or(io::ErrorKind::UnexpectedEof)?;
+    state.indexed_from.get_or_insert(cutoff);
+    if grok.is_some() && cutoff > 0 {
+        events.retain(|entry| matches!(entry, LogEntry::Activity(e) if e.time >= cutoff));
+    }
     Ok((
         Checkpoint {
             id: 0,

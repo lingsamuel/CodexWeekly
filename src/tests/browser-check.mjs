@@ -439,7 +439,7 @@ async function verifySessionDetails(browser) {
     window.__sessionFixture.hasPendingHistory(revision, start), [revision, start], { polling: 50 });
   const completeHistory = (revision, data = points, start) => page.evaluate(([revision, points, start]) =>
     window.__sessionFixture.completeHistory(revision, points, start), [revision, data, start]);
-  await publish({ quota });
+  await publish({ quota, historyStart: quota.recordedAt - 89.5 * 86400 });
   await waitHistory(1);
   await completeHistory(1);
   const chart = page.getByRole('img', { name: /最近 24 小时/ });
@@ -485,6 +485,7 @@ async function verifySessionDetails(browser) {
   assert.equal(saved.args.settings.fiveHourShare, 21);
   await verifyHistoryWindow(page, quota, publish, waitHistory, completeHistory);
   await verifyAntigravityHistory(page, quota, publish, waitHistory, completeHistory);
+  await verifyGrokHistory(page, quota, publish, waitHistory, completeHistory);
 
   const resetPanel = page.getByRole('region', { name: '社区追踪的额外重置' });
   await resetPanel.getByText('等待生效', { exact: true }).waitFor();
@@ -494,6 +495,23 @@ async function verifySessionDetails(browser) {
   assert.equal(await resetPanel.getByText('新窗口起点').count(), 1);
   await resetPanel.screenshot({ path: path.join(output, 'dashboard-extra-reset-confirmed.png') });
 
+  const retention = page.getByLabel('历史保留期限');
+  assert.equal(await retention.inputValue(), 'unlimited');
+  await retention.selectOption('limited');
+  const days = page.getByRole('spinbutton', { name: /保留天数/ });
+  await days.fill('0');
+  assert.equal(await days.evaluate(input => input.validity.valid), false);
+  await days.fill('2');
+  await page.getByRole('alert').filter({ hasText: /清理所有提供商 2 天前.*无法恢复/ }).waitFor();
+  await page.locator('.settings-panel').screenshot({ path: path.join(output, 'retention.png') });
+  await page.getByRole('button', { name: '保存设置' }).click();
+  await page.getByRole('group', { name: '浏览最近 2 天' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '3 天', exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.__sessionFixture.calls.findLast(c => c.command === 'update_settings').args.settings.historyRetentionDays), 2);
+  await retention.selectOption('unlimited');
+  await page.getByRole('button', { name: '保存设置' }).click();
+  await days.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.__sessionFixture.calls.findLast(c => c.command === 'update_settings').args.settings.historyRetentionDays), null);
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -596,6 +614,86 @@ async function verifyAntigravityHistory(page, quota, publish, waitHistory, compl
   await completeHistory(3);
   await publish({ subscriptions: [], settings: { antigravityEnabled: false } });
   await agy.waitFor({ state: 'detached' });
+  await chart.waitFor();
+}
+
+async function verifyGrokHistory(page, quota, publish, waitHistory, completeHistory) {
+  const panel = page.locator('.trend-panel');
+  const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
+  const agy = { provider: 'antigravity', revision: 17, status: 'online', groups: [{ id: 'weekly', name: 'Group', windows: [quota] }] };
+  const monthly = { id: 'monthly', name: 'monthly', windows: [{ ...quota, recordedAt: now, windowMinutes: 0 }] };
+  const weekly = { id: 'weekly', name: 'weekly', windows: [quota] };
+  const grok = { provider: 'grok', revision: 17, status: 'online', groups: [monthly], historyGroups: [weekly, monthly] };
+  await publish({ subscriptions: [agy, grok], historyStart: now - 400.5 * 86400, settings: { grokEnabled: true, antigravityEnabled: true } });
+  const last = name => page.evaluate(name => window.__sessionFixture.calls.findLast(c => c.command === name)?.args, name);
+  const chart = panel.locator('.history-chart');
+  const usage = panel.getByRole('region', { name: '选区用量' });
+  const tab = panel.getByRole('tab', { name: 'Grok' });
+  await panel.getByRole('tab', { name: 'Codex' }).press('End');
+  await waitHistory(17);
+  assert.equal(await tab.getAttribute('aria-selected'), 'true');
+  assert.equal((await last('get_history')).provider, 'grok');
+  assert.equal((await last('get_history')).pool, 'monthly');
+  const points = [7200, 3600, 0].map((delta, i) => ({ ...monthly.windows[0], segment: 'plan', recordedAt: now - delta, remainingPercent: 93 - i }));
+  await completeHistory(17, points);
+  await chart.waitFor();
+  await panel.getByRole('slider', { name: '调整窗口起点' }).press('Home');
+  await waitHistory(17);
+  const range = await last('get_history');
+  assert.equal(range.end - range.start, 401 * 86400);
+  await completeHistory(17, [{ ...points[0], recordedAt: range.start }, ...points]);
+  await panel.getByRole('group', { name: '浏览最近 401 天' }).waitFor();
+  await dragChart(page, chart, .2, .94);
+  await page.mouse.up();
+  await usage.waitFor();
+  assert.equal((await last('get_usage')).provider, 'grok');
+  assert.equal((await last('get_usage')).pool, 'monthly');
+  await page.evaluate(() => {
+    const { args, resolve } = window.__sessionFixture.usageRequests.at(-1);
+    resolve({ source: 'WSL · Ubuntu', sessions: [{
+      detail: { id: 'm', title: '测试月额度', project: 'Grok 项目', projectGroupKey: 'p' },
+      createdMs: args.startMs, firstMs: args.startMs, lastMs: args.endMs - 1, messages: 2,
+      input: 750, cached: 250, output: 100, total: 850, agentTokens: 50,
+      breakdown: [{ model: 'grok-4.7-build', effort: null, messages: 2, total: 850, agentTokens: 50 }],
+    }], unknown: [], incomplete: false, quotaUsed: 4.5, quotaPartial: false, unassignedTokens: 0 });
+  });
+  await usage.getByText('测试月额度', { exact: true }).waitFor();
+  await usage.getByRole('button', { name: '按模型' }).click();
+  await usage.getByText('grok-4.7-build', { exact: true }).waitFor();
+  assert.match(await usage.innerText(), /月额度实测消耗/);
+  assert.doesNotMatch(await usage.innerText(), /AGY|周额度|档位|校准|预估/);
+  for (const width of [1040, 410]) {
+    await page.setViewportSize({ width, height: 850 });
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Grok 跨年面板不横向溢出');
+    await panel.screenshot({ path: path.join(output, `grok-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1040, height: 760 });
+  await panel.getByLabel('趋势周期').selectOption('weekly');
+  await waitHistory(17);
+  assert.equal((await last('get_history')).pool, 'weekly');
+  assert.equal(await usage.count(), 0);
+  await completeHistory(17, points);
+  await dragChart(page, chart, .1, .8);
+  await page.mouse.up();
+  await usage.waitFor();
+  await page.evaluate(() => window.__sessionFixture.usageRequests.at(-1).resolve({
+    source: 'WSL · Ubuntu', quotaOnly: true, quotaUsed: 3, quotaPartial: true, sessions: [], unknown: [], unassignedTokens: 0,
+  }));
+  await usage.getByText('周额度实测消耗').waitFor();
+  assert.doesNotMatch(await usage.innerText(), /参与会话|用户消息|Token/);
+  await dragChart(page, chart, .2, .7);
+  await page.mouse.up();
+  await usage.getByText(/正在更新本地会话索引/).waitFor();
+  await tab.press('ArrowLeft');
+  await waitHistory(17);
+  assert.equal((await last('get_history')).provider, 'antigravity');
+  await page.evaluate(() => window.__sessionFixture.usageRequests.at(-1).reject('旧 Grok 响应'));
+  assert.equal(await usage.count(), 0);
+  await publish({ subscriptions: [], settings: { grokEnabled: false, antigravityEnabled: false } });
+  await tab.waitFor({ state: 'detached' });
+  await completeHistory(17, []);
+  await waitHistory(3);
+  await completeHistory(3, points);
   await chart.waitFor();
 }
 

@@ -13,6 +13,7 @@ pub enum SourceKind {
 pub struct Settings {
     pub source: SourceKind,
     pub distro: String,
+    pub history_retention_days: Option<u32>,
     pub poll_interval_secs: u64,
     pub auto_start_weekly_window: bool,
     pub antigravity_enabled: bool,
@@ -28,6 +29,7 @@ impl Default for Settings {
         Self {
             source: SourceKind::default(),
             distro: String::new(),
+            history_retention_days: None,
             poll_interval_secs: 60,
             auto_start_weekly_window: true,
             antigravity_enabled: false,
@@ -41,7 +43,16 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 所有提供商共用滚动保留边界。0 表示不裁切 Unix 时间范围内的记录。
+    pub fn history_cutoff(&self, now: i64) -> i64 {
+        self.history_retention_days
+            .map_or(0, |days| (now - i64::from(days) * 86400).max(0))
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        if self.history_retention_days == Some(0) {
+            return Err("保留天数必须是正整数。".into());
+        }
         if !self.show_five_hour_quota && !self.show_weekly_quota {
             return Err("悬浮窗至少需要显示一种额度。".into());
         }

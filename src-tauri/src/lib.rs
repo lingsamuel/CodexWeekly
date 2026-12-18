@@ -126,6 +126,7 @@ pub fn run() {
             let store = Store::open(&directory.join(DATABASE_NAME))?;
             let preferences = store.preferences()?;
             preferences.settings.validate()?;
+            store.prune(preferences.settings.history_cutoff(started_at))?;
             let first_run = store.latest()?.is_none();
             let state = AppState {
                 daemon: Daemon::default(),

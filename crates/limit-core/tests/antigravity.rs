@@ -1,6 +1,6 @@
 use limit_core::{
     quota::{ParsedQuota, QuotaSample, FIVE_HOUR_MINUTES, WEEK_MINUTES},
-    store::{usage::AntigravityLogs, Store},
+    store::{usage::SubscriptionLogs, Store},
     subscriptions::QuotaGroup,
 };
 use serde_json::{json, Value};
@@ -32,23 +32,25 @@ fn interleaved_pools_do_not_split_codex_or_each_other() {
         sample: group("unused", at, remaining).windows.remove(0),
     };
     store.record(&codex(99, 80.)).unwrap();
-    store.record_antigravity("wsl", &first, &[]).unwrap();
+    store.record_subscription("agy:wsl", &first, &[]).unwrap();
     store.record(&codex(105, 78.)).unwrap();
-    store.record_antigravity("wsl", &second, &first).unwrap();
-    store.record_antigravity("other", &first, &[]).unwrap();
+    store
+        .record_subscription("agy:wsl", &second, &first)
+        .unwrap();
+    store.record_subscription("agy:other", &first, &[]).unwrap();
     assert_eq!(store.latest().unwrap().unwrap().sample.recorded_at, 105);
     let codex = store.history("codex", 0, 200).unwrap();
     assert_eq!(codex[0].segment, codex[1].segment);
     drop(store);
     let store = Store::open(&db).unwrap();
-    let pools = store.antigravity_history_groups("wsl", 0).unwrap();
+    let pools = store.subscription_history_groups("agy:wsl", 0).unwrap();
     assert_eq!(pools.len(), 2);
     assert_eq!(
         pools.iter().find(|p| p.id == "gemini").unwrap().windows[0].remaining_percent,
         95.
     );
     assert_eq!(
-        store.antigravity_history_groups("other", 0).unwrap()[0].windows[0].recorded_at,
+        store.subscription_history_groups("agy:other", 0).unwrap()[0].windows[0].recorded_at,
         100
     );
     let db = rusqlite::Connection::open(&db).unwrap();
@@ -63,7 +65,7 @@ fn interleaved_pools_do_not_split_codex_or_each_other() {
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM samples WHERE account_key=?1",
-            [Store::antigravity_key("wsl", "3p")],
+            [Store::subscription_key("agy:wsl", "3p")],
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
@@ -71,16 +73,20 @@ fn interleaved_pools_do_not_split_codex_or_each_other() {
     );
     let mut short = group("gemini", 120, 30.);
     short.windows[0].window_minutes = FIVE_HOUR_MINUTES;
-    store.record_antigravity("wsl", &[short], &second).unwrap();
+    store
+        .record_subscription("agy:wsl", &[short], &second)
+        .unwrap();
     let third = [group("gemini", 130, 80.)];
-    store.record_antigravity("wsl", &third, &[]).unwrap();
+    store.record_subscription("agy:wsl", &third, &[]).unwrap();
     let mut reset = group("gemini", 140, 65.);
     reset.windows[0].resets_at = Some(20000);
-    store.record_antigravity("wsl", &[reset], &third).unwrap();
+    store
+        .record_subscription("agy:wsl", &[reset], &third)
+        .unwrap();
     let report = store
-        .antigravity_usage(
-            &AntigravityLogs::default(),
-            "wsl",
+        .subscription_usage(
+            Some(&SubscriptionLogs::default()),
+            "agy:wsl",
             "gemini",
             100000..141000,
             0,
@@ -89,15 +95,21 @@ fn interleaved_pools_do_not_split_codex_or_each_other() {
     assert!(report.incomplete && report.quota_partial);
     assert_eq!(report.quota_used, Some(5.));
     let points = store
-        .history(&Store::antigravity_key("wsl", "gemini"), 0, 200)
+        .history(&Store::subscription_key("agy:wsl", "gemini"), 0, 200)
         .unwrap();
     assert_eq!(points.len(), 4);
     assert_ne!(points[1].segment, points[2].segment);
     assert_ne!(points[2].segment, points[3].segment);
     store.prune(125).unwrap();
-    assert_eq!(store.antigravity_history_groups("wsl", 0).unwrap().len(), 1);
+    assert_eq!(
+        store
+            .subscription_history_groups("agy:wsl", 0)
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(store
-        .antigravity_history_groups("other", 0)
+        .subscription_history_groups("agy:other", 0)
         .unwrap()
         .is_empty());
 }
@@ -120,11 +132,12 @@ fn steps_are_counted_once_per_instance_and_children_follow_their_root() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let home = dir.path();
     let store = Store::open(&home.join("index.db")).unwrap();
-    let logs: AntigravityLogs = serde_json::from_value(json!({
+    let logs: SubscriptionLogs = serde_json::from_value(json!({
         "home": home, "incomplete":false,
         "sessions": {
             "root":{"steps":2,"title":"private-title","project_id":"p","project":"project"},
-            "child":{"steps":2,"parent":"root"}
+            "child":{"steps":2,"parent":"root"},
+            "empty":{"steps":0}
         }
     }))
     .unwrap();
@@ -138,7 +151,7 @@ fn steps_are_counted_once_per_instance_and_children_follow_their_root() {
     write_log(home, "child", "transcript_full.jsonl", &rows);
     let query = |pool, range| {
         store
-            .antigravity_usage(&logs, "one", pool, range, 0)
+            .subscription_usage(Some(&logs), "agy:one", pool, range, 0)
             .unwrap()
     };
     let initial = query("gemini", 100000..101000);
@@ -221,10 +234,10 @@ fn compare_local_antigravity_transcripts() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    let logs: AntigravityLogs = serde_json::from_slice(&output.stdout).unwrap();
+    let logs: SubscriptionLogs = serde_json::from_slice(&output.stdout).unwrap();
     let store = Store::memory().unwrap();
     let report = store
-        .antigravity_usage(&logs, "local", "gemini", 0..i64::MAX, 0)
+        .subscription_usage(Some(&logs), "agy:local", "gemini", 0..i64::MAX, 0)
         .unwrap();
     let mut expected = [0; 4];
     for dir in fs::read_dir(logs.home.join("brain")).unwrap() {

@@ -1,86 +1,12 @@
-//! AGY 的会话摘要只在分析期间使用，索引仅保留 transcript 中的时间和计量字段。
-use super::{
-    events::{Event, LogEntry, LogState, Tokens},
-    SessionDetail, Store, UsageError, UsageReport,
-};
+//! AGY 的 transcript 步骤计量和文件选择。
+use super::events::{Event, LogEntry, LogState, Tokens};
 use chrono::DateTime;
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
     fs::{self, Metadata},
     io,
-    ops::Range,
     path::{Path, PathBuf},
 };
-
-/// WSL 桥接在发行版内只读查询 SQLite，避免通过网络路径打开活动 WAL 数据库。
-#[derive(Deserialize, Default)]
-pub struct AntigravityLogs {
-    pub home: PathBuf,
-    sessions: HashMap<String, Summary>,
-    incomplete: bool,
-}
-
-#[derive(Deserialize)]
-struct Summary {
-    parent: Option<String>,
-    steps: u64,
-    title: Option<String>,
-    project_id: Option<String>,
-    project: Option<String>,
-    directory: Option<String>,
-}
-
-impl AntigravityLogs {
-    /// 摘要可晚于日志写入，父子关系每次按最新摘要关联，不写入断点。
-    pub(super) fn attach_parents(&self, logs: &mut HashMap<i64, LogState>) -> bool {
-        let mut incomplete = self.incomplete;
-        let mut indexed = HashMap::new();
-        for log in logs.values_mut() {
-            if let Some(info) = self.sessions.get(&log.thread) {
-                log.parent = info.parent.clone();
-            } else {
-                incomplete = true;
-            }
-            indexed.insert(&log.thread, log.agy_steps.unwrap_or(0));
-        }
-        incomplete
-            || self
-                .sessions
-                .iter()
-                .any(|(id, info)| indexed.get(id).copied().unwrap_or(0) < info.steps)
-    }
-
-    pub(super) fn detail(&self, id: &str) -> Option<SessionDetail> {
-        let info = self.sessions.get(id)?;
-        let mut detail = SessionDetail::from_directory(id.to_owned(), info.directory.as_deref());
-        detail.title = info.title.clone();
-        detail.set_project(info.project_id.clone());
-        detail.project = info.project.clone();
-        Some(detail)
-    }
-}
-
-impl Store {
-    /// 所有模型共用发行版的本地索引；只有实测周消耗按当前模型组计算。
-    pub fn antigravity_usage(
-        &self,
-        logs: &AntigravityLogs,
-        source: &str,
-        pool: &str,
-        range: Range<i64>,
-        cutoff: i64,
-    ) -> Result<UsageReport, UsageError> {
-        self.usage_report(
-            &logs.home,
-            &format!("agy:{source}"),
-            &Self::antigravity_key(source, pool),
-            range,
-            cutoff,
-            Some(logs),
-        )
-    }
-}
 
 // 两份日志的计量字段相同，优先读体积较小的版本。
 pub(super) fn transcript(dir: &Path) -> io::Result<Option<(PathBuf, Metadata)>> {

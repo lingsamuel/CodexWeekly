@@ -11,6 +11,15 @@ pub struct QuotaGroup {
     pub windows: Vec<QuotaSample>,
 }
 
+impl QuotaGroup {
+    /// 每池记录主周期，缺失时不让短窗接续已有趋势。月周期没有固定分钟数。
+    pub fn primary(&self) -> Option<&QuotaSample> {
+        self.windows
+            .iter()
+            .find(|s| s.window_minutes != FIVE_HOUR_MINUTES)
+    }
+}
+
 /// 解析官方 CLI 的用量输出。分组是额度池，短窗和长窗都必须来自同一池。
 pub fn parse_antigravity(value: &Value, now: i64) -> Vec<QuotaGroup> {
     if value["status"] != "SUCCESS" || value["command"]["name"] != "usage" {
@@ -67,15 +76,15 @@ pub fn parse_grok(value: &Value, now: i64) -> Vec<QuotaGroup> {
     else {
         return Vec::new();
     };
-    let (name, minutes) = match value["period"].as_str() {
-        Some("weekly") => ("周额度", WEEK_MINUTES),
+    let (id, name, minutes) = match value["period"].as_str() {
+        Some("weekly") => ("weekly", "周额度", WEEK_MINUTES),
         // 自然月或账单周期的长度可变。没有起点时只显示余量与服务返回的重置日期。
-        Some("monthly") => ("月额度", 0),
+        Some("monthly") => ("monthly", "月额度", 0),
         _ => return Vec::new(),
     };
     quota_sample(100.0 - used, &value["resetsAt"], minutes, now)
         .map(|sample| QuotaGroup {
-            id: "plan".to_owned(),
+            id: id.to_owned(),
             name: name.to_owned(),
             windows: vec![sample],
         })
