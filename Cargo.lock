@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "codex-weekly-overlay"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "futures-util",
  "limit-core",
@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "limit-core"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "chrono",
  "rusqlite",

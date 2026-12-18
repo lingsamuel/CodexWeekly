@@ -10,58 +10,86 @@ pub struct Calibration {
     pub samples: usize,
     pub start_ms: Option<i64>,
     pub end_ms: Option<i64>,
-    pub rates: [Rate; 3],
+    pub rates: [Rate; RATES.len()],
     plans: &'static [Plan],
 }
 
 /// 以 Plus 为基准的本地估算假设。界面直接展示此表，避免和实际换算分叉。
-#[derive(Serialize)]
-struct Plan {
+#[derive(Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Plan {
     #[serde(skip)]
     id: &'static str,
     name: &'static str,
     multiplier: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until_ms: Option<i64>,
 }
 
+// 2026-10-29 17:05 UTC，取自扩容公告与同一周窗口内的余量跳变，属于估算分界。
+pub(super) const PRO_100_CHANGE_MS: i64 = 1_793_293_500_000;
+
+// 同一套餐按截止时间升序匹配，无截止时间的条目放在最后。
 const PLANS: &[Plan] = &[
     Plan {
         id: "plus",
         name: "Plus",
         multiplier: 1,
+        until_ms: None,
+    },
+    Plan {
+        id: "prolite",
+        name: "Pro 100",
+        multiplier: 5,
+        until_ms: Some(PRO_100_CHANGE_MS),
     },
     Plan {
         id: "prolite",
         name: "Pro 100",
         multiplier: 10,
+        until_ms: None,
     },
     Plan {
         id: "pro",
         name: "Pro 200",
         multiplier: 20,
+        until_ms: None,
     },
     Plan {
         id: "promax",
         name: "Pro 500",
         multiplier: 50,
+        until_ms: None,
     },
 ];
 
-#[derive(Serialize)]
+pub(super) fn plan_at(id: Option<&str>, at_ms: i64) -> Option<&'static Plan> {
+    let id = id?;
+    PLANS
+        .iter()
+        .find(|p| p.id == id && p.until_ms.is_none_or(|end| at_ms < end))
+}
+
+#[derive(Serialize, Clone, Copy)]
 pub struct Rate {
     pub model: &'static str,
     pub input: f64,
     pub cached: f64,
     pub output: f64,
     pub coefficient: Option<f64>,
+    // 只有 Astra 共用该系列的拟合权重。校准和单笔估算使用同一折算比例。
+    #[serde(skip)]
+    astra_allowance: Option<f64>,
 }
 
-// 2026-12-14 官方标准价，每百万 Token 美元数。订阅换算与价格来源见周额度估算设计。
+// 2026-12-18 官方标准价，每百万 Token 美元数。订阅换算与价格来源见周额度估算设计。
 const ASTRA: Rate = Rate {
     model: "gpt-6.2-astra",
     input: 8.,
     cached: 0.4,
     output: 40.,
     coefficient: None,
+    astra_allowance: Some(1.),
 };
 const SOL: Rate = Rate {
     model: "gpt-6.2-sol",
@@ -69,14 +97,25 @@ const SOL: Rate = Rate {
     cached: 0.1,
     output: 10.,
     coefficient: None,
+    astra_allowance: None,
 };
 const ASTRA_63: Rate = Rate {
     model: "gpt-6.3-astra",
+    astra_allowance: Some(3.),
     ..ASTRA
 };
-const RATES: [Rate; 3] = [ASTRA, ASTRA_63, SOL];
-// 适用订阅中 6.3 Astra 在相同速度下约有 6.2 Astra 三倍的可用量。
-const ASTRA_63_ALLOWANCE: f64 = 3.;
+const SOL_61: Rate = Rate {
+    model: "gpt-6.1-sol",
+    ..SOL
+};
+const TERRA_61: Rate = Rate {
+    model: "gpt-6.1-terra",
+    input: 1.,
+    cached: 0.05,
+    output: 5.,
+    ..SOL
+};
+const RATES: [Rate; 5] = [ASTRA, ASTRA_63, SOL, SOL_61, TERRA_61];
 
 impl UsageBreakdown {
     // 旧日志可能只有 total。此时保留原始计数，不能把未上报的分项作为免费用量。
@@ -84,9 +123,7 @@ impl UsageBreakdown {
         if self.total <= 0 || self.input + self.output != self.total || self.cached > self.input {
             return None;
         }
-        let plan = PLANS
-            .iter()
-            .find(|p| Some(p.id) == self.plan_type.as_deref())?;
+        let plan = self.plan?;
         let rate = rates
             .iter()
             .find(|r| Some(r.model) == self.model.as_deref())?;
@@ -119,7 +156,7 @@ pub(super) struct Sample {
     drop: f64,
     astra: f64,
     sol: f64,
-    plan_type: Option<String>,
+    plan: Option<&'static Plan>,
     invalid: bool,
 }
 
@@ -132,19 +169,18 @@ impl Sample {
             self.invalid = true;
             return;
         };
-        // 旧库的采样没有套餐，由首笔可估响应确定。跨套餐区间的下降不能用于校准。
-        if self.plan_type.is_none() {
-            self.plan_type.clone_from(&part.plan_type);
-        } else if self.plan_type != part.plan_type {
+        // 旧采样由首笔可估响应确定套餐。同名套餐跨扩容前后的倍率也不能混合。
+        if self.plan.is_none() {
+            self.plan = part.plan;
+        } else if self.plan != part.plan {
             self.invalid = true;
             return;
         }
-        if rate.model == SOL.model {
-            self.sol += weight;
-        } else if rate.model == ASTRA_63.model {
-            self.astra += weight / ASTRA_63_ALLOWANCE;
+        if let Some(allowance) = rate.astra_allowance {
+            self.astra += weight / allowance;
         } else {
-            self.astra += weight;
+            // Terra 的半价已体现在单价中，与两种 Sol 共用同一基础系数。
+            self.sol += weight;
         }
     }
 
@@ -177,13 +213,14 @@ pub(super) fn samples(history: &[HistoryPoint], cutoff: i64) -> Vec<Sample> {
         plan = plan.or(observed);
         let drop = start.sample.remaining_percent - point.sample.remaining_percent;
         if drop >= 10. {
+            let sampled = plan_at(plan, start.sample.recorded_at * 1000);
             windows.push(Sample {
                 range: start.sample.recorded_at * 1000..point.sample.recorded_at * 1000,
                 drop,
                 astra: 0.,
                 sol: 0.,
-                plan_type: plan.map(str::to_owned),
-                invalid: false,
+                plan: sampled,
+                invalid: plan.is_some() && sampled.is_none(),
             });
             base = Some(point);
             plan = observed;
@@ -201,16 +238,26 @@ pub(super) fn intervals<'a>(
     history: &'a [HistoryPoint],
 ) -> Vec<(usize, i64, i64, Option<&'a str>)> {
     let mut spans: Vec<(Range<i64>, &str)> = Vec::new();
-    for [a, b] in history.array_windows::<2>() {
-        let Some(plan) = a.plan_type.as_deref() else {
-            continue;
+    let mut known = history
+        .iter()
+        .enumerate()
+        .filter_map(|(i, point)| Some((i, point, point.plan_type.as_deref()?)))
+        .peekable();
+    while let Some((i, a, before)) = known.next() {
+        let Some(&(j, b, after)) = known.peek() else {
+            break;
         };
-        if a.segment != b.segment || a.plan_type != b.plan_type {
+        // 中间漏报或断采不能证明套餐连续，但两端不同仍能证明发生过切换。
+        if before == after && (j != i + 1 || a.segment != b.segment) {
             continue;
         }
+        let plan = if before == after { before } else { "unknown" };
         let start = a.sample.recorded_at * 1000;
         let end = b.sample.recorded_at * 1000;
-        if let Some((last, _)) = spans.last_mut().filter(|(last, _)| last.end == start) {
+        if let Some((last, _)) = spans
+            .last_mut()
+            .filter(|(last, p)| last.end == start && *p == plan)
+        {
             last.end = end;
         } else {
             spans.push((start..end, plan));
@@ -272,20 +319,13 @@ impl Calibration {
             (None, None)
         };
         let valid = |v: &f64| v.is_finite() && *v > 0.;
-        let rates = [
-            Rate {
-                coefficient: astra.filter(valid),
-                ..ASTRA
-            },
-            Rate {
-                coefficient: astra.filter(valid).map(|k| k / ASTRA_63_ALLOWANCE),
-                ..ASTRA_63
-            },
-            Rate {
-                coefficient: sol.filter(valid),
-                ..SOL
-            },
-        ];
+        let rates = RATES.map(|mut rate| {
+            rate.coefficient = match rate.astra_allowance {
+                Some(allowance) => astra.filter(valid).map(|k| k / allowance),
+                None => sol.filter(valid),
+            };
+            rate
+        });
         Self {
             samples: n,
             plans: PLANS,

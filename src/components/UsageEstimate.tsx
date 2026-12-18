@@ -40,7 +40,10 @@ export function CalibrationDetails({ calibration }: { calibration: UsageResult['
     <summary>估算依据</summary>
     <p>本账号与实例有 {samples} 段可用样本{startMs != null && endMs != null &&
       `（${dateTime(startMs / 1000, true)} 至 ${dateTime(endMs / 1000, true)}）`}。选区变化不会重新分摊账号消耗。</p>
-    <p>套餐倍率按 {plans.map(p => `${p.name} ${p.multiplier}×`).join('、')} 估算。跨套餐时，每笔响应按当时的倍率换算后相加。</p>
+    <p>套餐倍率按 {plans.filter(p => p.untilMs == null).map(p => `${p.name} ${p.multiplier}×`).join('、')} 估算。
+      {plans.map(p => p.untilMs != null &&
+        <span key={p.untilMs}>{p.name} 在本地时间 {dateTime(p.untilMs / 1000, true)} 前按 {p.multiplier}× 估算。</span>)}
+      每笔响应按当时的倍率换算后相加。</p>
     <p>按每百万 Token 的美元单价计算输入、缓存和输出的权重，乘以模型的 Plus 基础系数，再除以套餐倍率，得到周额度百分点。推理已含在输出中。</p>
     <table>
       <thead><tr><th>模型</th><th>非缓存输入</th><th>缓存</th><th>输出</th><th>Plus 基础系数</th></tr></thead>
@@ -49,7 +52,9 @@ export function CalibrationDetails({ calibration }: { calibration: UsageResult['
         <td>{rate.coefficient == null ? '—' : Number(rate.coefficient.toPrecision(5))}</td>
       </tr>)}</tbody>
     </table>
-    <p>表中 6.3 Astra 系数已按 6.2 Astra 的三分之一折算。WSL 中使用 Pro 200 的 Codex CLI 主会话，在同一 6.2 Sol 或 Astra 和同档位下续聊时，首笔可复用的旧输入按缓存价估算。命中率仍按原始记录显示。</p>
+    <p>6.3 Astra 系数按 6.2 Astra 的三分之一折算。6.1 Terra 和两款 Sol 共用基础系数，Terra 的单价为 Sol 的一半。</p>
+    <p>WSL 中使用 Pro 200 的 Codex CLI 主会话，在同一 6.2 Sol 或 Astra 和同档位下续聊时，首笔可复用的旧输入按缓存价估算。命中率仍按原始记录显示。</p>
+    <p>响应和连续采样缺少套餐时，若同轮紧邻的前后两笔响应直接确认同一套餐，按该套餐估算中间一笔。</p>
     <p>每段样本需在同一套餐下连续下降至少 10 个百分点。样本不足、模型或套餐无法确认时，相应用量只计 Token。全部不可估时显示「—」，* 表示仅覆盖部分 Token。其他客户端、速度、工具和日志缺失均可能影响结果。</p>
   </details>;
 }

@@ -127,12 +127,16 @@ export async function getUsage(startMs: number, endMs: number, revision: number,
     calibration: {
       samples: 12, startMs: (now - 604800) * 1000, endMs: now * 1000,
       plans: [
-        { name: 'Plus', multiplier: 1 }, { name: 'Pro 100', multiplier: 10 },
+        { name: 'Plus', multiplier: 1 }, { name: 'Pro 100', multiplier: 5, untilMs: Date.UTC(2026, 9, 29, 17, 5) },
+        { name: 'Pro 100', multiplier: 10 },
         { name: 'Pro 200', multiplier: 20 }, { name: 'Pro 500', multiplier: 50 },
       ],
       rates: [
-        { model: 'gpt-6.2-sol', input: 2, cached: .1, output: 10, coefficient: .1 },
+        { model: 'gpt-6.2-astra', input: 8, cached: .4, output: 40, coefficient: .12 },
         { model: 'gpt-6.3-astra', input: 8, cached: .4, output: 40, coefficient: .04 },
+        { model: 'gpt-6.2-sol', input: 2, cached: .1, output: 10, coefficient: .1 },
+        { model: 'gpt-6.1-sol', input: 2, cached: .1, output: 10, coefficient: .1 },
+        { model: 'gpt-6.1-terra', input: 1, cached: .05, output: 5, coefficient: .1 },
       ],
     },
     sessions, unknown: [], unassignedTokens: 0, incomplete: false, quotaUsed, quotaPartial: quotaUsed === null,

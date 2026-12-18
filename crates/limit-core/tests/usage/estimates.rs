@@ -4,12 +4,13 @@ use serde_json::json;
 use std::fs;
 
 fn priced(ms: i64, id: &str, model: &str, input: i64, cached: i64, output: i64) -> String {
-    response(ms, id, model, [input, cached, output], Some("plus"))
+    response(ms, id, None, model, [input, cached, output], Some("plus"))
 }
 
 pub(super) fn response(
     ms: i64,
     id: &str,
+    turn: Option<&str>,
     model: &str,
     [input, cached, output]: [i64; 3],
     plan: Option<&str>,
@@ -19,7 +20,7 @@ pub(super) fn response(
     let record = row(
         ms,
         "token_usage_record",
-        json!({"response_id":id,"model":model,"usage":usage}),
+        json!({"response_id":id,"turn_id":turn,"model":model,"usage":usage}),
     );
     let Some(plan) = plan else { return record };
     record
@@ -29,6 +30,54 @@ pub(super) fn response(
             json!({"type":"token_count",
         "rate_limits":{"limit_id":"codex","plan_type":plan},"info":{"last_token_usage":usage}}),
         )
+}
+
+#[test]
+fn sol_and_terra_fit_together_and_only_their_prices_differ() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = log(dir.path(), "main", Some("a"), None);
+    let store = Store::memory().unwrap();
+    let mut a = account("a");
+    // 只用两款 6.1 训练，等价的输入各降 10 点，6.2 Sol 也应能估值。
+    for t in 0..=2 {
+        a.sample.recorded_at = TODAY / 1000 + t * 60;
+        a.sample.remaining_percent = 100. - 10. * t as f64;
+        store.record_for_source("wsl", &a, false).unwrap();
+    }
+    let terra = "gpt-6.1-terra";
+    let sol = "gpt-6.1-sol";
+    append(
+        &path,
+        &(priced(0, "a", sol, 1_000_000, 0, 0) + &priced(60_000, "b", terra, 2_000_000, 0, 0)),
+    );
+    for model in [terra, sol, "gpt-6.2-sol", "gpt-6.2-astra"] {
+        append(
+            &path,
+            &priced(120_001, model, model, 1_000_000, 500_000, 20_000),
+        );
+    }
+    let report = store
+        .usage(
+            dir.path(),
+            "wsl",
+            &a.account_key,
+            TODAY + 120_000..TODAY + 121_000,
+            0,
+        )
+        .unwrap();
+    assert_eq!(report.calibration.samples, 2);
+    let parts = &report.sessions[0].breakdown;
+    let amount = |name: &str| {
+        parts
+            .iter()
+            .find(|p| p.model.as_deref() == Some(name))
+            .unwrap()
+            .estimated_quota
+    };
+    assert_eq!(amount(sol), Some(6.25));
+    assert_eq!(amount("gpt-6.2-sol"), amount(sol));
+    assert_eq!(amount(terra), Some(3.125));
+    assert_eq!(amount("gpt-6.2-astra"), None);
 }
 
 #[test]

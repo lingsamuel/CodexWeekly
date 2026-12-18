@@ -82,7 +82,7 @@ pub struct UsageBreakdown {
     #[serde(skip)]
     resumed: i64,
     #[serde(skip)]
-    plan_type: Option<String>,
+    plan: Option<&'static estimate::Plan>,
     pub estimated_quota: Option<f64>,
     pub estimated_tokens: i64,
     pub incomplete: bool,
@@ -272,12 +272,16 @@ impl Store {
         // 第 0 段是用户选区，其余为校准样本。共用一次账号筛选、响应去重和模型关联。
         let ranges = serde_json::to_string(&estimate::intervals(range, samples, history))
             .expect("毫秒范围与套餐可编码为 JSON");
-        // 只有无标识的旧消息才需要核对同毫秒的正式消息。让 SQLite 展开 selected，
-        // 按时间索引查找去重后的事件，避免为全部响应排序或生成中间表。
+        // 只有无标识的旧消息才需要核对同毫秒的正式消息。选区强制从时间索引取主键，
+        // 再关联去重事件，避免每个候选区间都重新扫描全部日志。
         // 只对轮次边界排序，不能按选区截断。首响应必须紧接同一日志的开始，
         // 上轮结束可来自同线程的另一文件，跨文件同毫秒无法确定先后时跳过。
         // 从去重后的首响应按主键找两条边界，避免 SQLite 先扫描所有轮次结束再逐一匹配开始。
         // 同一响应的副本可补充套餐；冲突时明确标为未知，只在全无快照时采用前后采样。
+        // 压缩后的快照可能已不是上一笔的用量。仅对仍缺套餐的线程查看选区外的相邻事件。
+        // 先取相邻时间，再仅对这三个时刻查直接证据。去重后必须正好是三个不同时间的同轮响应，
+        // 不能跨消息、缺口或同毫秒顺序不明的事件，也不能用推断结果继续传播。
+        // 最终归并前须按扩容时间拆分。
         let mut stmt = self.connection.prepare(
             "WITH files AS MATERIALIZED (
                 SELECT id,json_extract(state,'$.thread') AS thread,
@@ -319,35 +323,65 @@ impl Store {
                 SELECT json_extract(value,'$[0]') AS bucket, json_extract(value,'$[1]') AS first_ms,
                        json_extract(value,'$[2]') AS end_ms, json_extract(value,'$[3]') AS sampled_plan
                 FROM json_each(?2)
-             ), selected AS NOT MATERIALIZED (
-                SELECT e.*, f.thread, i.bucket,
-                       coalesce(CASE WHEN f.copies=1 THEN e.plan_type ELSE (
+             ), events AS NOT MATERIALIZED (
+                SELECT e.*, f.thread,
+                       CASE WHEN f.copies=1 THEN e.plan_type ELSE (
                            SELECT CASE WHEN min(c.plan_type)=max(c.plan_type) THEN min(c.plan_type)
                                        WHEN count(c.plan_type)>0 THEN 'unknown' END
                            FROM files other JOIN usage_events c ON c.log_id=other.id
                            WHERE other.thread=f.thread AND c.event_key=e.event_key
-                       ) END, i.sampled_plan) AS effective_plan,
+                       ) END AS direct_plan,
                        e.total=e.input+e.output AND e.cached<=e.input AS has_counts
-                FROM intervals i CROSS JOIN usage_events e INDEXED BY usage_time JOIN files f ON f.id=e.log_id
-                WHERE e.at_ms>=i.first_ms AND e.at_ms<i.end_ms AND (f.copies=1 OR NOT EXISTS (
+                FROM usage_events e JOIN files f ON f.id=e.log_id
+                WHERE f.copies=1 OR NOT EXISTS (
                     SELECT 1 FROM files other JOIN usage_events earlier ON earlier.log_id=other.id
                     WHERE other.thread=f.thread AND earlier.event_key=e.event_key
                       AND (earlier.at_ms,earlier.log_id)<(e.at_ms,e.log_id)
-                ))
+                )
+             ), selected AS NOT MATERIALIZED (
+                SELECT e.*,i.bucket,coalesce(e.direct_plan,i.sampled_plan) AS known_plan
+                FROM intervals i CROSS JOIN usage_events u INDEXED BY usage_time
+                CROSS JOIN events e ON e.log_id=u.log_id AND e.event_key=u.event_key
+                WHERE u.at_ms>=i.first_ms AND u.at_ms<i.end_ms
+             ), needs_plan AS MATERIALIZED (
+                SELECT DISTINCT thread,at_ms,event_key,turn_id FROM selected
+                WHERE known_plan IS NULL AND turn_id IS NOT NULL AND total>0 AND event_key GLOB 'r:*'
+             ), timeline AS (
+                SELECT f.thread,u.at_ms,
+                       lag(u.at_ms) OVER seq AS prev_ms,lead(u.at_ms) OVER seq AS next_ms
+                FROM (SELECT DISTINCT thread FROM needs_plan) n
+                CROSS JOIN files f ON f.thread=n.thread CROSS JOIN usage_events u ON u.log_id=f.id
+                GROUP BY f.thread,u.at_ms
+                WINDOW seq AS (PARTITION BY f.thread ORDER BY u.at_ms)
+             ), inferred AS MATERIALIZED (
+                SELECT n.thread,n.event_key,min(e.direct_plan) AS plan
+                FROM needs_plan n JOIN timeline t USING(thread,at_ms)
+                CROSS JOIN usage_events u INDEXED BY usage_time ON u.at_ms IN (t.prev_ms,t.at_ms,t.next_ms)
+                CROSS JOIN events e ON e.log_id=u.log_id AND e.event_key=u.event_key AND e.thread=n.thread
+                GROUP BY n.thread,n.event_key
+                HAVING count(*)=3 AND count(DISTINCT e.at_ms)=3
+                  AND min(e.total)>0 AND max(e.missing)=0 AND min(e.turn_id IS n.turn_id)
+                  AND count(e.direct_plan)=2 AND min(e.direct_plan)=max(e.direct_plan)
              )
              SELECT s.log_id, min(s.at_ms) FILTER (WHERE NOT missing),max(s.at_ms) FILTER (WHERE NOT missing),
                     sum(message),sum(total),sum(input),sum(cached),sum(output),sum(reasoning),
                     max(max(missing)) OVER (PARTITION BY s.bucket,s.log_id),
                     coalesce(s.reported_model,t.model) AS model_name,t.effort,s.bucket,
-                    coalesce(sum(r.extra),0),s.effective_plan
+                    coalesce(sum(r.extra),0),coalesce(s.known_plan,p.plan) AS effective_plan
              FROM selected s LEFT JOIN turns t ON t.thread=s.thread AND t.turn_id=s.turn_id
              LEFT JOIN resumed r ON r.log_id=s.log_id AND r.event_key=s.event_key
+             LEFT JOIN inferred p ON p.thread=s.thread AND p.event_key=s.event_key
              WHERE s.event_key NOT LIKE 'legacy:%' OR NOT EXISTS (
                  SELECT 1 FROM selected m WHERE m.at_ms=s.at_ms AND m.thread=s.thread
                    AND m.bucket=s.bucket AND m.event_key LIKE 'm:%'
              )
-             GROUP BY s.bucket,s.log_id,model_name,t.effort,s.has_counts,s.effective_plan")?;
-        let mut rows = stmt.query(params![ids, ranges, resume::ANNOUNCED_MS])?;
+             GROUP BY s.bucket,s.log_id,model_name,t.effort,s.has_counts,effective_plan,s.at_ms<?4")?;
+        let mut rows = stmt.query(params![
+            ids,
+            ranges,
+            resume::ANNOUNCED_MS,
+            estimate::PRO_100_CHANGE_MS
+        ])?;
         let mut totals = Vec::new();
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
@@ -378,7 +412,7 @@ impl Store {
                     cached: row.get(6)?,
                     output: row.get(7)?,
                     resumed: row.get(13)?,
-                    plan_type: row.get(14)?,
+                    plan: estimate::plan_at(row.get::<_, Option<String>>(14)?.as_deref(), first_ms),
                     estimated_quota: None,
                     estimated_tokens: 0,
                 };
