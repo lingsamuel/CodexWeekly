@@ -32,6 +32,8 @@ pub struct HistoryPoint {
     pub sample: QuotaSample,
     pub segment: String,
     pub clipped: bool,
+    #[serde(skip)]
+    pub plan_type: Option<String>,
 }
 
 impl Store {
@@ -64,7 +66,28 @@ impl Store {
         let store = Self { connection };
         store.initialize_samples()?;
         store.initialize_usage()?;
+        store.initialize_plan_types()?;
         Ok(store)
+    }
+
+    /// 旧采样不能用今天的套餐回填。仅让 Codex 的日志断点失效，下次选区分析再逐文件补索引。
+    fn initialize_plan_types(&self) -> rusqlite::Result<()> {
+        let db = &self.connection;
+        if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? >= 4 {
+            return Ok(());
+        }
+        let tx = db.unchecked_transaction()?;
+        // 从最早的数据库回放采样时，已经使用支持套餐的同值压缩逻辑。
+        if !tx.column_exists(None, "samples", "plan_type")? {
+            tx.execute_batch("ALTER TABLE samples ADD COLUMN plan_type TEXT;")?;
+        }
+        tx.execute_batch(
+            "ALTER TABLE source_latest ADD COLUMN plan_type TEXT;
+             ALTER TABLE usage_events ADD COLUMN plan_type TEXT;
+             UPDATE usage_logs SET position=0 WHERE source_key NOT GLOB '*:*';",
+        )?;
+        tx.pragma_update(None, "user_version", 4)?;
+        tx.commit()
     }
 
     pub fn record(&self, quota: &ParsedQuota) -> rusqlite::Result<()> {
@@ -88,7 +111,7 @@ impl Store {
     /// 最后一次确认时间可能晚于该余量的首次出现时间。
     pub fn latest(&self) -> rusqlite::Result<Option<ParsedQuota>> {
         self.connection.query_row(
-            "SELECT account_key,last_at,remaining_percent,last_resets_at,window_minutes FROM samples
+            "SELECT account_key,last_at,remaining_percent,last_resets_at,window_minutes,plan_type FROM samples
              WHERE account_key NOT GLOB '*:*' ORDER BY recorded_at DESC,rowid DESC LIMIT 1",
             [], quota_row,
         ).optional()
@@ -115,18 +138,18 @@ impl Store {
         }
         let sample = &quota.sample;
         transaction.execute(
-            "INSERT INTO source_latest(source_key,account_key,recorded_at,remaining_percent,resets_at,window_minutes)
-             VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(source_key) DO UPDATE SET account_key=excluded.account_key,
+            "INSERT INTO source_latest(source_key,account_key,recorded_at,remaining_percent,resets_at,window_minutes,plan_type)
+             VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(source_key) DO UPDATE SET account_key=excluded.account_key,
              recorded_at=excluded.recorded_at,remaining_percent=excluded.remaining_percent,
-             resets_at=excluded.resets_at,window_minutes=excluded.window_minutes",
-            params![source, quota.account_key, sample.recorded_at, sample.remaining_percent, sample.resets_at, sample.window_minutes],
+             resets_at=excluded.resets_at,window_minutes=excluded.window_minutes,plan_type=excluded.plan_type",
+            params![source, quota.account_key, sample.recorded_at, sample.remaining_percent, sample.resets_at, sample.window_minutes, quota.plan_type],
         )?;
         transaction.commit()
     }
 
     pub fn latest_for_source(&self, source: &str) -> rusqlite::Result<Option<ParsedQuota>> {
         self.connection.query_row(
-            "SELECT account_key,recorded_at,remaining_percent,resets_at,window_minutes FROM source_latest WHERE source_key=?1",
+            "SELECT account_key,recorded_at,remaining_percent,resets_at,window_minutes,plan_type FROM source_latest WHERE source_key=?1",
             [source], quota_row,
         ).optional()
     }
@@ -149,12 +172,12 @@ impl Store {
                AND last_at>=?2 AND recorded_at<=?3
              ), endpoints AS (
                SELECT MAX(recorded_at,?2) AS at, remaining_percent, resets_at, window_minutes,
-                      segment_start, recorded_at<?2 AS clipped, account_key, id FROM spans
+                      segment_start, recorded_at<?2 AS clipped, account_key, id, plan_type FROM spans
                UNION ALL
                SELECT MIN(last_at,?3), remaining_percent, last_resets_at, window_minutes,
-                      segment_start, last_at>?3, account_key, id FROM spans WHERE last_at>recorded_at
+                      segment_start, last_at>?3, account_key, id, plan_type FROM spans WHERE last_at>recorded_at
              )
-             SELECT at,remaining_percent,resets_at,window_minutes,segment_start,clipped FROM endpoints
+             SELECT at,remaining_percent,resets_at,window_minutes,segment_start,clipped,plan_type FROM endpoints
              ORDER BY at,clipped,(account_key=(SELECT key FROM current_account)) DESC,id DESC",
         )?;
         let mut points = statement
@@ -163,6 +186,7 @@ impl Store {
                     sample: sample_row(row, 0)?,
                     segment: row.get::<_, i64>(4)?.to_string(),
                     clipped: row.get(5)?,
+                    plan_type: row.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -262,6 +286,7 @@ fn quota_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ParsedQuota> {
     Ok(ParsedQuota {
         account_key: row.get(0)?,
         personal_email_key: None,
+        plan_type: row.get(5)?,
         sample: sample_row(row, 1)?,
     })
 }

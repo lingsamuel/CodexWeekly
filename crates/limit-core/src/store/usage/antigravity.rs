@@ -84,6 +84,7 @@ pub(super) fn parse_step(state: &mut LogState, line: &[u8]) -> Result<Option<Log
         missing: metered && usage.is_none(),
         usage: usage.unwrap_or_default(),
         turn: None,
+        plan_type: None,
         reported_model: step.model.filter(|s| !s.trim().is_empty()),
     })))
 }

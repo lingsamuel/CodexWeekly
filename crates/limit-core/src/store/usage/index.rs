@@ -1,5 +1,6 @@
 use super::{
     events::{LogEntry, LogState},
+    resume::Signal,
     subscriptions::LogFormat,
     Store, SubscriptionLogs, UsageError,
 };
@@ -273,8 +274,13 @@ impl Store {
                 "INSERT INTO usage_boundaries(log_id,at_ms,kind,event_key) VALUES(?1,?2,?3,?4)",
             )?;
             let mut insert = tx.prepare_cached(
-                "INSERT INTO usage_events(log_id,event_key,at_ms,message,missing,total,input,cached,output,reasoning,turn_id,reported_model)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(log_id,event_key) DO NOTHING")?;
+                "INSERT INTO usage_events(log_id,event_key,at_ms,message,missing,total,input,cached,output,reasoning,turn_id,reported_model,plan_type)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(log_id,event_key) DO NOTHING")?;
+            // 快照可落在下一批增量里，只更新原事件。重放的套餐相互冲突时保留未知标记。
+            let mut plan = tx.prepare_cached(
+                "UPDATE usage_events SET plan_type=CASE WHEN plan_type IS NULL OR plan_type=?3
+                    THEN ?3 ELSE 'unknown' END WHERE log_id=?1 AND event_key=?2",
+            )?;
             let mut turn = tx.prepare_cached(
                 "INSERT INTO usage_turns(log_id,turn_id,at_ms,model,effort)
                  VALUES(?1,?2,?3,?4,?5) ON CONFLICT(log_id,turn_id) DO UPDATE SET
@@ -292,6 +298,9 @@ impl Store {
                         continue;
                     }
                     LogEntry::Boundary(time, signal) => {
+                        if let Signal::Plan(key, kind) = &signal {
+                            plan.execute(params![id, key, kind])?;
+                        }
                         if let Some((kind, key)) =
                             next.state.resume.as_mut().and_then(|r| r.signal(signal))
                         {
@@ -314,7 +323,8 @@ impl Store {
                     token.output_tokens.unwrap_or_default(),
                     token.reasoning_output_tokens,
                     e.turn,
-                    e.reported_model
+                    e.reported_model,
+                    e.plan_type
                 ])?;
                 if added != 0 && next.state.resume.as_mut().is_some_and(|r| !r.observe(&e)) {
                     boundary.execute(params![id, e.time, "break", None::<String>])?;
@@ -409,7 +419,10 @@ fn read_changes(
             if let Some(entry) = meta.entry(&line, position) {
                 if match &entry {
                     LogEntry::Activity(event) => event.time >= cutoff,
-                    LogEntry::Boundary(time, _) => *time >= cutoff && meta.resume.is_some(),
+                    LogEntry::Boundary(time, signal) => {
+                        *time >= cutoff
+                            && (meta.resume.is_some() || matches!(signal, Signal::Plan(..)))
+                    }
                     LogEntry::Turn { .. } => true,
                 } {
                     events.push(entry);

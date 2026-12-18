@@ -98,6 +98,7 @@ pub(super) fn parse_update(
             time,
             message,
             reported_model,
+            plan_type: None,
             usage,
             missing: false,
             turn: None,

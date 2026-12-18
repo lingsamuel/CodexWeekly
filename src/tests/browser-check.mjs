@@ -996,6 +996,7 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
     ] };
   const result = {
     calibration: { samples: 8, startMs: now - 86400000, endMs: now,
+      plans: [{ name: 'Plus', multiplier: 1 }, { name: 'Pro 100', multiplier: 10 }, { name: 'Pro 200', multiplier: 20 }, { name: 'Pro 500', multiplier: 50 }],
       rates: [{model: 'gpt-5', input: 2, cached: .2, output: 10, coefficient: .125}] },
     source: 'WSL · Ubuntu', quotaUsed: 1.5, quotaPartial: true, incomplete: true, unassignedTokens: 123, unknownUnassignedTokens: 77,
     sessions: [row, { ...row, detail: working[1], createdMs: second.startMs - 1, input: 900, total: 1000, messages: 0,
@@ -1018,7 +1019,9 @@ async function verifyUsageSelection(page, chart, working, quota, publish, waitHi
   assert.match(await usage.locator('.usage-overview').innerText(), /≈ 1.00.*个百分点/);
   assert.match(await usage.locator('.usage-overview').innerText(), /88.2%/);
   await usage.getByText('估算依据').click();
-  assert.match(await usage.locator('.usage-calibration').innerText(), /8 段.*[\s\S]*0.125/);
+  const basis = await usage.locator('.usage-calibration').innerText();
+  assert.match(basis, /8 段[\s\S]*Plus 1×、Pro 100 10×、Pro 200 20×、Pro 500 50×/);
+  assert.match(basis, /Plus 基础系数[\s\S]*0\.125/);
   await usage.getByText('估算依据').click();
   const sort = name => current.getByRole('button', { name }).click();
   await sort('按预估周额度排序');

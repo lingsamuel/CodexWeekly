@@ -15,7 +15,7 @@ async fn reads_quota_and_identity_over_an_already_initialized_connection() {
             std::future::ready(match method {
                 "account/rateLimits/read" => {
                     assert!(request.get("params").is_none());
-                    Ok(json!({"rateLimits":{
+                    Ok(json!({"rateLimits":{"planType":"prolite",
                         "primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":600},
                         "secondary":{"usedPercent":42,"windowDurationMins":10080,"resetsAt":1234}
                     }}))
@@ -34,6 +34,7 @@ async fn reads_quota_and_identity_over_an_already_initialized_connection() {
     .unwrap();
     assert_eq!(methods, ["account/rateLimits/read", "account/read"]);
     assert_eq!(quota.sample.remaining_percent, 58.0);
+    assert_eq!(quota.plan_type.as_deref(), Some("prolite"));
     assert_eq!(quota.sample.resets_at, Some(1234));
     let short = short.unwrap();
     assert_eq!(short.remaining_percent, 75.0);
@@ -107,6 +108,10 @@ async fn links_old_personal_identity_only_when_account_read_confirms_the_quota_a
             .await
             .unwrap();
         assert_eq!(quota.personal_email_key.is_some(), expected);
+        assert_eq!(
+            quota.plan_type.as_deref(),
+            (quota_id == Some(routing)).then_some(plan)
+        );
     }
 }
 

@@ -50,6 +50,7 @@ impl Store {
                 &ParsedQuota {
                     account_key: Self::subscription_key(source, &group.id),
                     personal_email_key: None,
+                    plan_type: None,
                     sample: sample.clone(),
                 },
                 disconnected,
@@ -79,7 +80,7 @@ impl Store {
                remaining_percent REAL NOT NULL CHECK(remaining_percent BETWEEN 0 AND 100),
                resets_at INTEGER, window_minutes INTEGER NOT NULL,
                segment_start INTEGER NOT NULL, poll_interval_secs INTEGER NOT NULL,
-               last_at INTEGER NOT NULL, last_resets_at INTEGER,
+               last_at INTEGER NOT NULL, last_resets_at INTEGER, plan_type TEXT,
                PRIMARY KEY(account_key, recorded_at)
              );
              CREATE INDEX samples_time ON samples(recorded_at);
@@ -110,18 +111,18 @@ impl Store {
 
     fn import_samples(&self) -> rusqlite::Result<()> {
         let mut statement = self.connection.prepare(
-            "SELECT account_key,recorded_at,remaining_percent,resets_at,window_minutes,
+            "SELECT account_key,recorded_at,remaining_percent,resets_at,window_minutes,NULL,
                     segment_start,poll_interval_secs FROM old_samples ORDER BY recorded_at,rowid",
         )?;
         let mut rows = statement.query([])?;
         let mut previous = None;
         while let Some(row) = rows.next()? {
             let quota = quota_row(row)?;
-            let segment = row.get::<_, i64>(5)?;
+            let segment = row.get::<_, i64>(6)?;
             // 旧版重置时刻每次后移也会分段。同一重置时间下的分段仍代表连接中断。
             let disconnected = previous
                 .is_some_and(|(start, reset)| start != segment && reset == quota.sample.resets_at);
-            self.record_sample(&quota, disconnected, row.get(6)?)?;
+            self.record_sample(&quota, disconnected, row.get(7)?)?;
             previous = Some((segment, quota.sample.resets_at));
         }
         Ok(())
@@ -145,7 +146,7 @@ impl Store {
             "account_key NOT GLOB '*:*'"
         };
         let mut stmt = db.prepare_cached(&format!(
-            "SELECT account_key,last_at,remaining_percent,last_resets_at,window_minutes,
+            "SELECT account_key,last_at,remaining_percent,last_resets_at,window_minutes,plan_type,
                     segment_start,poll_interval_secs,rowid FROM samples WHERE {filter}
              ORDER BY recorded_at DESC,rowid DESC LIMIT 1"
         ))?;
@@ -155,9 +156,9 @@ impl Store {
                 |row| {
                     Ok((
                         quota_row(row)?,
-                        row.get::<_, i64>(5)?,
                         row.get::<_, i64>(6)?,
                         row.get::<_, i64>(7)?,
+                        row.get::<_, i64>(8)?,
                     ))
                 },
             )
@@ -174,16 +175,19 @@ impl Store {
                 && sample.window_minutes == current.window_minutes
                 && (0..=(poll * 3).max(180)).contains(&(current.recorded_at - sample.recorded_at))
             {
-                if current.remaining_percent == sample.remaining_percent {
+                // 同值切换套餐仍保留新端点，实测曲线的连续性继续由原有规则决定。
+                let same_value = current.remaining_percent == sample.remaining_percent;
+                if same_value && quota.plan_type == last.plan_type {
                     db.prepare_cached(
                         "UPDATE samples SET last_at=?1,last_resets_at=?2,poll_interval_secs=?3,
                            resets_at=CASE WHEN recorded_at=?1 THEN ?2 ELSE resets_at END WHERE rowid=?4",
                     )?.execute(params![current.recorded_at, current.resets_at, interval, id])?;
                     return Ok(());
                 }
-                if current.resets_at == sample.resets_at
-                    && (current.resets_at.is_some()
-                        || current.remaining_percent < sample.remaining_percent)
+                if same_value
+                    || (current.resets_at == sample.resets_at
+                        && (current.resets_at.is_some()
+                            || current.remaining_percent < sample.remaining_percent))
                 {
                     segment = start;
                 }
@@ -191,13 +195,13 @@ impl Store {
         }
         db.prepare_cached(
             "INSERT INTO samples(account_key,recorded_at,remaining_percent,resets_at,window_minutes,
-                                 segment_start,poll_interval_secs,last_at,last_resets_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?2,?4) ON CONFLICT(account_key,recorded_at) DO UPDATE SET
+                                 segment_start,poll_interval_secs,last_at,last_resets_at,plan_type)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?2,?4,?8) ON CONFLICT(account_key,recorded_at) DO UPDATE SET
              remaining_percent=excluded.remaining_percent,resets_at=excluded.resets_at,window_minutes=excluded.window_minutes,
              segment_start=excluded.segment_start,poll_interval_secs=excluded.poll_interval_secs,
-             last_at=excluded.last_at,last_resets_at=excluded.last_resets_at",
+             last_at=excluded.last_at,last_resets_at=excluded.last_resets_at,plan_type=excluded.plan_type",
         )?.execute(params![quota.account_key,current.recorded_at,current.remaining_percent,current.resets_at,
-                            current.window_minutes,segment,interval])?;
+                            current.window_minutes,segment,interval,quota.plan_type])?;
         Ok(())
     }
 }

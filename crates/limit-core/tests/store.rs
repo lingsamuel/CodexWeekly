@@ -8,6 +8,7 @@ fn quota(account: &str, time: i64, remaining: f64, reset: i64) -> ParsedQuota {
     ParsedQuota {
         account_key: account.into(),
         personal_email_key: None,
+        plan_type: None,
         sample: QuotaSample {
             recorded_at: time,
             remaining_percent: remaining,

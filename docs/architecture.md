@@ -21,7 +21,9 @@
 
 ## SQLite 存储契约
 
-文件路径：`%APPDATA%\dev.lingsamuel.codexweeklyoverlay\weekly.sqlite3`，当前 `PRAGMA user_version = 3`，所有提供商的历史与用量事件由 `historyRetentionDays` 统一控制，缺省或 null 表示不限。缩短期限时保存与清理同一事务提交，放宽后按需重建索引。
+文件路径：`%APPDATA%\dev.lingsamuel.codexweeklyoverlay\weekly.sqlite3`，当前 `PRAGMA user_version = 4`。所有提供商的历史与用量事件由 `historyRetentionDays` 统一控制，缺省或 null 表示不限。缩短期限时保存与清理同一事务提交，放宽后按需重建索引。
+
+版本 4 在同一事务内为 `samples`、`source_latest` 和 `usage_events` 增加可空的 `plan_type`，旧额度读数保持原样。仅 Codex 文件断点失效，下次分析该来源时按需重读并逐文件提交。响应与快照跨越增量断点时，保留待核对的响应键和计数。详见[套餐切换与周额度估算](codex-plan-estimates.md)。
 
 | 表 | 职责 |
 | --- | --- |

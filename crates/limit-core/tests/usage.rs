@@ -2,6 +2,8 @@
 mod estimates;
 #[path = "usage/models.rs"]
 mod models;
+#[path = "usage/plans.rs"]
+mod plans;
 #[path = "usage/resume.rs"]
 mod resume;
 

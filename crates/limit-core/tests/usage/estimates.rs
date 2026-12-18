@@ -4,15 +4,31 @@ use serde_json::json;
 use std::fs;
 
 fn priced(ms: i64, id: &str, model: &str, input: i64, cached: i64, output: i64) -> String {
-    row(
+    response(ms, id, model, [input, cached, output], Some("plus"))
+}
+
+pub(super) fn response(
+    ms: i64,
+    id: &str,
+    model: &str,
+    [input, cached, output]: [i64; 3],
+    plan: Option<&str>,
+) -> String {
+    let usage = json!({"total_tokens":input+output, "input_tokens":input,
+        "cached_input_tokens":cached,"output_tokens":output,"reasoning_output_tokens":output/2});
+    let record = row(
         ms,
         "token_usage_record",
-        json!({
-            "response_id":id,"model":model,"usage":{"total_tokens":input+output,
-            "input_tokens":input,"cached_input_tokens":cached,"output_tokens":output,
-            "reasoning_output_tokens":output/2}
-        }),
-    )
+        json!({"response_id":id,"model":model,"usage":usage}),
+    );
+    let Some(plan) = plan else { return record };
+    record
+        + &row(
+            ms + 1,
+            "event_msg",
+            json!({"type":"token_count",
+        "rate_limits":{"limit_id":"codex","plan_type":plan},"info":{"last_token_usage":usage}}),
+        )
 }
 
 #[test]
@@ -205,6 +221,31 @@ fn compare_local_quota_estimates() {
     assert!(all.0 > 0. && (all.0 - first.0 - second.0).abs() < 1e-8);
     assert_eq!((all.1, all.2), (first.1 + second.1, first.2 + second.2));
     assert_eq!(all.3, first.3 + second.3);
+    // 套餐归属和模型支持范围独立。即使旧模型不可估，也能核对历史切换边界。
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT coalesce(e.plan_type,'未匹配'),count(*),
+                datetime(min(e.at_ms)/1000,'unixepoch','localtime'),
+                datetime(max(e.at_ms)/1000,'unixepoch','localtime')
+         FROM usage_events e JOIN usage_logs l ON e.log_id=l.id
+         WHERE l.source_key=?1 AND json_extract(l.state,'$.account')=?2
+           AND e.total>0 AND e.at_ms>=?3 AND e.at_ms<?4
+         GROUP BY e.plan_type ORDER BY min(e.at_ms)",
+        )
+        .unwrap();
+    let mut rows = stmt
+        .query(rusqlite::params![source, key, from, to])
+        .unwrap();
+    while let Some(r) = rows.next().unwrap() {
+        println!(
+            "套餐 {}，索引响应 {} 条，{} 至 {}",
+            r.get::<_, String>(0).unwrap(),
+            r.get::<_, i64>(1).unwrap(),
+            r.get::<_, String>(2).unwrap(),
+            r.get::<_, String>(3).unwrap()
+        );
+    }
 }
 
 #[test]

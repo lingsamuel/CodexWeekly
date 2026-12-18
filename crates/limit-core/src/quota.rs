@@ -19,6 +19,7 @@ pub struct QuotaSample {
 pub struct ParsedQuota {
     pub account_key: String,
     pub personal_email_key: Option<String>,
+    pub plan_type: Option<String>,
     pub sample: QuotaSample,
 }
 
@@ -88,6 +89,10 @@ pub(crate) fn parse_quota_windows(
         ParsedQuota {
             account_key,
             personal_email_key: None,
+            plan_type: bucket["planType"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             sample: weekly,
         },
         short,

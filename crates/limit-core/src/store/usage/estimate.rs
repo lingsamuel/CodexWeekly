@@ -11,7 +11,40 @@ pub struct Calibration {
     pub start_ms: Option<i64>,
     pub end_ms: Option<i64>,
     pub rates: [Rate; 3],
+    plans: &'static [Plan],
 }
+
+/// 以 Plus 为基准的本地估算假设。界面直接展示此表，避免和实际换算分叉。
+#[derive(Serialize)]
+struct Plan {
+    #[serde(skip)]
+    id: &'static str,
+    name: &'static str,
+    multiplier: u32,
+}
+
+const PLANS: &[Plan] = &[
+    Plan {
+        id: "plus",
+        name: "Plus",
+        multiplier: 1,
+    },
+    Plan {
+        id: "prolite",
+        name: "Pro 100",
+        multiplier: 10,
+    },
+    Plan {
+        id: "pro",
+        name: "Pro 200",
+        multiplier: 20,
+    },
+    Plan {
+        id: "promax",
+        name: "Pro 500",
+        multiplier: 50,
+    },
+];
 
 #[derive(Serialize)]
 pub struct Rate {
@@ -47,32 +80,33 @@ const ASTRA_63_ALLOWANCE: f64 = 3.;
 
 impl UsageBreakdown {
     // 旧日志可能只有 total。此时保留原始计数，不能把未上报的分项作为免费用量。
-    fn weight(&self, rate: &Rate) -> f64 {
+    fn priced<'a>(&self, rates: &'a [Rate]) -> Option<(&'a Rate, f64)> {
+        if self.total <= 0 || self.input + self.output != self.total || self.cached > self.input {
+            return None;
+        }
+        let plan = PLANS
+            .iter()
+            .find(|p| Some(p.id) == self.plan_type.as_deref())?;
+        let rate = rates
+            .iter()
+            .find(|r| Some(r.model) == self.model.as_deref())?;
         // 仅在已有验证的模型上推断续聊优惠。校准和选区走同一公式，报告缓存仍原样展示。
         let cached = if rate.model == SOL.model || rate.model == ASTRA.model {
             self.cached + self.resumed
         } else {
             self.cached
         };
-        ((self.input - cached) as f64 * rate.input
+        let weight = ((self.input - cached) as f64 * rate.input
             + cached as f64 * rate.cached
             + self.output as f64 * rate.output)
-            / 1e6
-    }
-
-    fn rate<'a>(&self, rates: &'a [Rate]) -> Option<&'a Rate> {
-        if self.total <= 0 || self.input + self.output != self.total || self.cached > self.input {
-            return None;
-        }
-        rates
-            .iter()
-            .find(|r| Some(r.model) == self.model.as_deref())
+            / 1e6;
+        Some((rate, weight / f64::from(plan.multiplier)))
     }
 
     pub(super) fn estimate(&mut self, calibration: &Calibration) {
-        if let Some(rate) = self.rate(&calibration.rates) {
+        if let Some((rate, weight)) = self.priced(&calibration.rates) {
             if let Some(coefficient) = rate.coefficient {
-                self.estimated_quota = Some(self.weight(rate) * coefficient);
+                self.estimated_quota = Some(weight * coefficient);
                 self.estimated_tokens = self.total;
             }
         }
@@ -85,6 +119,7 @@ pub(super) struct Sample {
     drop: f64,
     astra: f64,
     sol: f64,
+    plan_type: Option<String>,
     invalid: bool,
 }
 
@@ -93,11 +128,17 @@ impl Sample {
         if part.total == 0 {
             return;
         }
-        let Some(rate) = part.rate(&RATES).filter(|_| assigned) else {
+        let Some((rate, weight)) = part.priced(&RATES).filter(|_| assigned) else {
             self.invalid = true;
             return;
         };
-        let weight = part.weight(rate);
+        // 旧库的采样没有套餐，由首笔可估响应确定。跨套餐区间的下降不能用于校准。
+        if self.plan_type.is_none() {
+            self.plan_type.clone_from(&part.plan_type);
+        } else if self.plan_type != part.plan_type {
+            self.invalid = true;
+            return;
+        }
         if rate.model == SOL.model {
             self.sol += weight;
         } else if rate.model == ASTRA_63.model {
@@ -112,21 +153,28 @@ impl Sample {
     }
 }
 
-/// 断采、重置或保留期截断都会重新选取基准。使用近期样本，减少旧套餐的影响。
+/// 断采、重置、套餐变化或保留期截断都会重新选取基准。
 pub(super) fn samples(history: &[HistoryPoint], cutoff: i64) -> Vec<Sample> {
     let mut windows = Vec::new();
     let mut base: Option<&HistoryPoint> = None;
+    let mut plan = None;
     for point in history
         .iter()
         .filter(|p| p.sample.recorded_at * 1000 >= cutoff)
     {
+        // 偶尔漏报套餐不等于切换。记住本段已有的证据，仍要求每笔用量有独立归属。
+        let observed = point.plan_type.as_deref();
+        let switched = plan.zip(observed).is_some_and(|(a, b)| a != b);
         let Some(start) = base.filter(|p| {
             p.segment == point.segment
+                && !switched
                 && point.sample.remaining_percent <= p.sample.remaining_percent
         }) else {
             base = Some(point);
+            plan = observed;
             continue;
         };
+        plan = plan.or(observed);
         let drop = start.sample.remaining_percent - point.sample.remaining_percent;
         if drop >= 10. {
             windows.push(Sample {
@@ -134,13 +182,66 @@ pub(super) fn samples(history: &[HistoryPoint], cutoff: i64) -> Vec<Sample> {
                 drop,
                 astra: 0.,
                 sol: 0.,
+                plan_type: plan.map(str::to_owned),
                 invalid: false,
             });
             base = Some(point);
+            plan = observed;
         }
     }
     windows.drain(..windows.len().saturating_sub(30));
     windows
+}
+
+/// 选区（编号 0）和校准段共用采样证据。仅在同一连续段的相邻同套餐端点之间补缺，
+/// 不向两端外推。先切分查询范围再聚合，避免对每笔响应遍历采样或合并不同套餐。
+pub(super) fn intervals<'a>(
+    range: &Range<i64>,
+    samples: &[Sample],
+    history: &'a [HistoryPoint],
+) -> Vec<(usize, i64, i64, Option<&'a str>)> {
+    let mut spans: Vec<(Range<i64>, &str)> = Vec::new();
+    for [a, b] in history.array_windows::<2>() {
+        let Some(plan) = a.plan_type.as_deref() else {
+            continue;
+        };
+        if a.segment != b.segment || a.plan_type != b.plan_type {
+            continue;
+        }
+        let start = a.sample.recorded_at * 1000;
+        let end = b.sample.recorded_at * 1000;
+        if let Some((last, _)) = spans.last_mut().filter(|(last, _)| last.end == start) {
+            last.end = end;
+        } else {
+            spans.push((start..end, plan));
+        }
+    }
+    let mut intervals = Vec::new();
+    for (bucket, r) in std::iter::once(range)
+        .chain(samples.iter().map(|s| &s.range))
+        .enumerate()
+    {
+        let mut from = r.start;
+        for (span, plan) in &spans {
+            if span.end <= from {
+                continue;
+            }
+            if span.start >= r.end {
+                break;
+            }
+            if from < span.start {
+                intervals.push((bucket, from, span.start, None));
+                from = span.start;
+            }
+            let until = span.end.min(r.end);
+            intervals.push((bucket, from, until, Some(*plan)));
+            from = until;
+        }
+        if from < r.end {
+            intervals.push((bucket, from, r.end, None));
+        }
+    }
+    intervals
 }
 
 impl Calibration {
@@ -187,6 +288,7 @@ impl Calibration {
         ];
         Self {
             samples: n,
+            plans: PLANS,
             start_ms: samples.first().map(|s| s.range.start),
             end_ms: samples.last().map(|s| s.range.end),
             rates,

@@ -54,6 +54,7 @@ fn request(ms: i64, turn: &str, id: &str, input: i64, cached: i64, plan: &str) -
 fn calibrated(dir: &Path) -> Store {
     let store = Store::memory().unwrap();
     let mut a = account("a");
+    a.plan_type = Some("pro".into());
     let path = log(dir, "calibration", Some("a"), None);
     for t in 0..=2 {
         a.sample.recorded_at = TODAY / 1000 + t * 60;
@@ -69,6 +70,11 @@ fn calibrated(dir: &Path) -> Store {
                 ),
             );
         }
+    }
+    // 单独覆盖续聊选区。快照迟到或不匹配时，采样只证明套餐，不能证明续聊优惠。
+    for offset in [-1, 1] {
+        a.sample.recorded_at = (TODAY + FROM) / 1000 + offset;
+        store.record_for_source("wsl", &a, false).unwrap();
     }
     store
 }
@@ -273,7 +279,11 @@ fn an_unconfirmed_or_interrupted_prefix_keeps_the_original_price() {
             )
             .unwrap();
         let part = &report.sessions[0].breakdown[0];
-        let expected = if case == "announced" { 0.065 } else { 1.015 };
+        let expected = match case {
+            "announced" => 0.065,
+            "different plan" => 1.015 * 20.,
+            _ => 1.015,
+        };
         assert_eq!(part.total, 101100, "{case}");
         assert!(
             (part.estimated_quota.unwrap() - expected).abs() < 1e-10,

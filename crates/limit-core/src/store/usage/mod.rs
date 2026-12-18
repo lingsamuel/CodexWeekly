@@ -81,6 +81,8 @@ pub struct UsageBreakdown {
     pub output: i64,
     #[serde(skip)]
     resumed: i64,
+    #[serde(skip)]
+    plan_type: Option<String>,
     pub estimated_quota: Option<f64>,
     pub estimated_tokens: i64,
     pub incomplete: bool,
@@ -179,7 +181,14 @@ impl Store {
             estimate::samples(&history, cutoff)
         };
         let mut report = UsageReport::observed(source, &history, &range);
-        let totals = self.usage_totals(range, &logs, &roots, &mut samples, &mut incomplete)?;
+        let totals = self.usage_totals(
+            &range,
+            &history,
+            &logs,
+            &roots,
+            &mut samples,
+            &mut incomplete,
+        )?;
         report.incomplete = incomplete;
         if !samples.is_empty() {
             report.calibration = Calibration::fit(samples);
@@ -248,7 +257,8 @@ impl Store {
 
     fn usage_totals(
         &self,
-        range: Range<i64>,
+        range: &Range<i64>,
+        history: &[HistoryPoint],
         logs: &HashMap<i64, LogState>,
         roots: &HashMap<i64, Option<&LogState>>,
         samples: &mut [estimate::Sample],
@@ -260,16 +270,14 @@ impl Store {
         let ids = serde_json::to_string(&logs.keys().collect::<Vec<_>>())
             .expect("文件序号可编码为数字数组");
         // 第 0 段是用户选区，其余为校准样本。共用一次账号筛选、响应去重和模型关联。
-        let ranges = std::iter::once(&range)
-            .chain(samples.iter().map(|s| &s.range))
-            .map(|r| [r.start, r.end])
-            .collect::<Vec<_>>();
-        let ranges = serde_json::to_string(&ranges).expect("毫秒范围可编码为数字数组");
+        let ranges = serde_json::to_string(&estimate::intervals(range, samples, history))
+            .expect("毫秒范围与套餐可编码为 JSON");
         // 只有无标识的旧消息才需要核对同毫秒的正式消息。让 SQLite 展开 selected，
         // 按时间索引查找去重后的事件，避免为全部响应排序或生成中间表。
         // 只对轮次边界排序，不能按选区截断。首响应必须紧接同一日志的开始，
         // 上轮结束可来自同线程的另一文件，跨文件同毫秒无法确定先后时跳过。
         // 从去重后的首响应按主键找两条边界，避免 SQLite 先扫描所有轮次结束再逐一匹配开始。
+        // 同一响应的副本可补充套餐；冲突时明确标为未知，只在全无快照时采用前后采样。
         let mut stmt = self.connection.prepare(
             "WITH files AS MATERIALIZED (
                 SELECT id,json_extract(state,'$.thread') AS thread,
@@ -308,10 +316,17 @@ impl Store {
                   AND coalesce(p.reported_model,pt.model)=coalesce(e.reported_model,et.model)
                   AND pt.effort=et.effort
              ), intervals AS MATERIALIZED (
-                SELECT key AS bucket, json_extract(value,'$[0]') AS first_ms,
-                       json_extract(value,'$[1]') AS end_ms FROM json_each(?2)
+                SELECT json_extract(value,'$[0]') AS bucket, json_extract(value,'$[1]') AS first_ms,
+                       json_extract(value,'$[2]') AS end_ms, json_extract(value,'$[3]') AS sampled_plan
+                FROM json_each(?2)
              ), selected AS NOT MATERIALIZED (
                 SELECT e.*, f.thread, i.bucket,
+                       coalesce(CASE WHEN f.copies=1 THEN e.plan_type ELSE (
+                           SELECT CASE WHEN min(c.plan_type)=max(c.plan_type) THEN min(c.plan_type)
+                                       WHEN count(c.plan_type)>0 THEN 'unknown' END
+                           FROM files other JOIN usage_events c ON c.log_id=other.id
+                           WHERE other.thread=f.thread AND c.event_key=e.event_key
+                       ) END, i.sampled_plan) AS effective_plan,
                        e.total=e.input+e.output AND e.cached<=e.input AS has_counts
                 FROM intervals i CROSS JOIN usage_events e INDEXED BY usage_time JOIN files f ON f.id=e.log_id
                 WHERE e.at_ms>=i.first_ms AND e.at_ms<i.end_ms AND (f.copies=1 OR NOT EXISTS (
@@ -324,14 +339,14 @@ impl Store {
                     sum(message),sum(total),sum(input),sum(cached),sum(output),sum(reasoning),
                     max(max(missing)) OVER (PARTITION BY s.bucket,s.log_id),
                     coalesce(s.reported_model,t.model) AS model_name,t.effort,s.bucket,
-                    coalesce(sum(r.extra),0)
+                    coalesce(sum(r.extra),0),s.effective_plan
              FROM selected s LEFT JOIN turns t ON t.thread=s.thread AND t.turn_id=s.turn_id
              LEFT JOIN resumed r ON r.log_id=s.log_id AND r.event_key=s.event_key
              WHERE s.event_key NOT LIKE 'legacy:%' OR NOT EXISTS (
                  SELECT 1 FROM selected m WHERE m.at_ms=s.at_ms AND m.thread=s.thread
                    AND m.bucket=s.bucket AND m.event_key LIKE 'm:%'
              )
-             GROUP BY s.bucket,s.log_id,model_name,t.effort,s.has_counts")?;
+             GROUP BY s.bucket,s.log_id,model_name,t.effort,s.has_counts,s.effective_plan")?;
         let mut rows = stmt.query(params![ids, ranges, resume::ANNOUNCED_MS])?;
         let mut totals = Vec::new();
         while let Some(row) = rows.next()? {
@@ -363,6 +378,7 @@ impl Store {
                     cached: row.get(6)?,
                     output: row.get(7)?,
                     resumed: row.get(13)?,
+                    plan_type: row.get(14)?,
                     estimated_quota: None,
                     estimated_tokens: 0,
                 };

@@ -21,6 +21,9 @@ pub(super) struct LogState {
     // 旧版断点没有记录索引下界，曾跳过 90 天前的事件，首次使用时需要重读。
     pub indexed_from: Option<i64>,
     has_responses: bool,
+    // 计量响应与额度快照可能分两次写入。只保留同一文件内尚未配对的最后一笔。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_response: Option<(String, Tokens)>,
     previous: Option<i64>,
     // 旧协议的消息和累计快照只有轮次边界，没有自己的 turn_id。
     active_turn: Option<String>,
@@ -68,6 +71,7 @@ pub(super) enum LogEntry {
 pub(super) struct Event {
     pub turn: Option<String>,
     pub reported_model: Option<String>,
+    pub plan_type: Option<String>,
     pub key: String,
     pub time: i64,
     pub message: bool,
@@ -205,7 +209,15 @@ impl LogState {
         } else {
             self.parse_event(line, position)
         };
-        parsed.unwrap_or_else(|()| self.gap())
+        let entry = parsed.unwrap_or_else(|()| self.gap())?;
+        match &entry {
+            LogEntry::Activity(e) if e.key.starts_with("r:") => {
+                self.pending_response = Some((e.key.clone(), e.usage.clone()));
+            }
+            LogEntry::Activity(_) | LogEntry::Boundary(..) => self.pending_response = None,
+            LogEntry::Turn { .. } => {}
+        }
+        Some(entry)
     }
 
     pub fn gap(&self) -> Option<LogEntry> {
@@ -213,6 +225,7 @@ impl LogState {
         Some(LogEntry::Activity(Event {
             turn: None,
             reported_model: None,
+            plan_type: None,
             key: format!("gap:{time}"),
             time,
             message: false,
@@ -259,6 +272,13 @@ impl LogState {
             }));
         }
         self.last_ms = Some(time);
+        let plan_type = || {
+            let limits = &p.rate_limits;
+            if limits["limit_id"].as_str().is_some_and(|id| id != "codex") {
+                return None;
+            }
+            label(limits["plan_type"].as_str())
+        };
         let (key, usage) = if is_response {
             self.has_responses = true;
             (
@@ -318,13 +338,15 @@ impl LogState {
                     }
                     (format!("l:{time}:{total}"), Some(last))
                 }
-                Some("token_count") if self.resume.is_some() => {
-                    let snapshot = if p.rate_limits["plan_type"] == "pro" {
-                        p.info.and_then(|info| info.last_token_usage)
-                    } else {
-                        None
+                Some("token_count") => {
+                    // 同一快照同时作为套餐和续聊修正的证据，不让计数不符的快照认领响应。
+                    let Some((key, usage)) = self.pending_response.take() else {
+                        return Ok(None);
                     };
-                    return Ok(Some(LogEntry::Boundary(time, Signal::Snapshot(snapshot))));
+                    let last = p.info.and_then(|info| info.last_token_usage);
+                    return Ok(plan_type()
+                        .filter(|_| last.as_ref() == Some(&usage))
+                        .map(|plan| LogEntry::Boundary(time, Signal::Plan(key, plan))));
                 }
                 _ => return Ok(None),
             }
@@ -340,6 +362,11 @@ impl LogState {
         };
         Ok(Some(LogEntry::Activity(Event {
             turn: label(turn),
+            plan_type: if p.kind == Some("token_count") {
+                plan_type()
+            } else {
+                None
+            },
             reported_model: if is_response {
                 label(p.model.as_str())
             } else {

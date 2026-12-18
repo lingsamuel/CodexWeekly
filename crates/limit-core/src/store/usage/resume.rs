@@ -1,5 +1,5 @@
 //! 只索引主会话的轮次边界与响应引用。模型和档位可能迟到，在查询时再解析。
-use super::events::{Event, Tokens};
+use super::events::Event;
 use serde::{Deserialize, Serialize};
 
 pub(super) const ANNOUNCED_MS: i64 = 1_792_545_002_505; // 2026-10-21 01:10:02.505 UTC
@@ -9,16 +9,17 @@ pub(super) enum Signal {
     Complete(Option<String>),
     Compacted,
     Break,
-    Snapshot(Option<Tokens>),
+    Plan(String, String),
 }
 
-/// 断点可能落在首响应与随后的额度快照之间。仅保留匹配所需的计数。
+/// 套餐与响应已在日志解析时配对，这里只判断是否为可修正的首响应。
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Resume {
     turn: Option<String>,
     user: bool,
     last: Option<String>,
-    pending: Option<Tokens>,
+    #[serde(default)]
+    first: bool,
 }
 
 impl Resume {
@@ -37,7 +38,7 @@ impl Resume {
             *self = Self::default();
             return false;
         }
-        self.pending = self.last.is_none().then(|| usage.clone());
+        self.first = self.last.is_none();
         self.last = Some(event.key.clone());
         true
     }
@@ -54,16 +55,13 @@ impl Resume {
             }
             Signal::Compacted => {
                 // 压缩后的响应不能续用旧前缀，但它能成为下一轮的末次输入。
-                self.pending = None;
+                self.first = false;
                 self.last = None;
                 Some(("break", None))
             }
-            Signal::Snapshot(snapshot) => {
-                let pending = self.pending.take()?;
-                if snapshot.as_ref() != Some(&pending) {
-                    return None;
-                }
-                Some(("first", self.last.clone()))
+            Signal::Plan(key, plan) => {
+                (self.first && plan == "pro" && self.last.as_ref() == Some(&key))
+                    .then_some(("first", Some(key)))
             }
             Signal::Complete(turn)
                 if turn.is_some() && self.turn == turn && self.last.is_some() =>

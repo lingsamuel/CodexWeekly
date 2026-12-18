@@ -282,7 +282,13 @@ fn migrate_local_snapshot_and_compare_events() {
         .unwrap();
     assert_eq!(differences, 0);
     for statement in [
-        "SELECT count(*) FROM (SELECT * FROM prior.samples EXCEPT SELECT * FROM main.samples)",
+        "SELECT count(*) FROM (
+            SELECT account_key,recorded_at,remaining_percent,resets_at,window_minutes,
+                   segment_start,poll_interval_secs,last_at,last_resets_at FROM prior.samples
+            EXCEPT
+            SELECT account_key,recorded_at,remaining_percent,resets_at,window_minutes,
+                   segment_start,poll_interval_secs,last_at,last_resets_at FROM main.samples
+        )",
         "SELECT count(*) FROM (SELECT * FROM prior.preferences EXCEPT SELECT * FROM main.preferences)",
     ]{
         assert_eq!(current.query_row(statement,[],|r|r.get::<_,i64>(0)).unwrap(),0);

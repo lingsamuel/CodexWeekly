@@ -29,6 +29,7 @@ fn interleaved_pools_do_not_split_codex_or_each_other() {
     let codex = |at, remaining| ParsedQuota {
         account_key: "codex".into(),
         personal_email_key: None,
+        plan_type: None,
         sample: group("unused", at, remaining).windows.remove(0),
     };
     store.record(&codex(99, 80.)).unwrap();

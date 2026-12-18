@@ -152,6 +152,16 @@ pub async fn read_windows_with_rpc(
     }
     let (mut quota, short) =
         parse_quota_windows(&limits, recorded_at()).map_err(|error| error.to_string())?;
+    // 两次 RPC 之间可能切换账号。额度池自带的套餐优先，缺失时只接受同一账号的补充。
+    if quota.plan_type.is_none()
+        && workspace_id.is_some_and(|id| {
+            (quota_id.as_deref() == Some(id)
+                || identity(&limits, "accountKey") == Some(&quota.account_key))
+                && hash_account_id(id) == quota.account_key
+        })
+    {
+        quota.plan_type = identity(account, "planType").map(str::to_owned);
+    }
     // 同时核对账号路由与额度 ID，避免在两个读取之间切换账号时错误关联邮箱。
     if personal && routing_id.is_some() && routing_id == quota_id.as_deref() {
         quota.personal_email_key = email.map(hash_account_id);

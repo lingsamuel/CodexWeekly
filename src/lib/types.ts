@@ -77,6 +77,7 @@ export interface UsageResult {
     samples: number;
     startMs: number | null;
     endMs: number | null;
+    plans: { name: string; multiplier: number }[];
     rates: { model: string; input: number; cached: number; output: number; coefficient: number | null }[];
   };
   source: string;

@@ -124,10 +124,17 @@ export async function getUsage(startMs: number, endMs: number, revision: number,
   const { source, distro } = demoSnapshot.settings;
   return {
     source: pool ? 'WSL · Ubuntu' : source === 'windows' ? 'Windows 本机' : `WSL · ${distro || 'Ubuntu'}`,
-    calibration: { samples: 12, startMs: (now - 604800) * 1000, endMs: now * 1000, rates: [
-      { model: 'gpt-6.2-sol', input: 2, cached: .1, output: 10, coefficient: .1 },
-      { model: 'gpt-6.3-astra', input: 8, cached: .4, output: 40, coefficient: .04 },
-    ] },
+    calibration: {
+      samples: 12, startMs: (now - 604800) * 1000, endMs: now * 1000,
+      plans: [
+        { name: 'Plus', multiplier: 1 }, { name: 'Pro 100', multiplier: 10 },
+        { name: 'Pro 200', multiplier: 20 }, { name: 'Pro 500', multiplier: 50 },
+      ],
+      rates: [
+        { model: 'gpt-6.2-sol', input: 2, cached: .1, output: 10, coefficient: .1 },
+        { model: 'gpt-6.3-astra', input: 8, cached: .4, output: 40, coefficient: .04 },
+      ],
+    },
     sessions, unknown: [], unassignedTokens: 0, incomplete: false, quotaUsed, quotaPartial: quotaUsed === null,
   };
 }
