@@ -4,6 +4,7 @@ import os
 import pathlib
 import select
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,32 @@ for line in sys.stdin.buffer:
                 bridge.stdin = None
                 _, errors = bridge.communicate(timeout=5)
             self.assertEqual(bridge.returncode, 0, errors.decode())
+
+    def test_antigravity_summary_reads_committed_wal_and_excludes_bodies(self):
+        with tempfile.TemporaryDirectory(dir=MODULE.parent.parent) as root:
+            home = pathlib.Path(root) / '.gemini' / 'antigravity-cli'
+            home.mkdir(parents=True)
+            projects = home.parent / 'config' / 'projects'
+            projects.mkdir(parents=True)
+            (projects / 'one.json').write_text(json.dumps({'id': 'p', 'name': 'Example'}))
+            db = sqlite3.connect(home / 'conversation_summaries.db')
+            self.addCleanup(db.close)
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('CREATE TABLE conversation_summaries (conversation_id, parent_conversation_id, '
+                       'step_count, title, project_id, workspace_uris, preview)')
+            db.execute('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)',
+                       ('child', 'root', 3, 'title', 'p', '["file:///work/a%20b"]', 'private-body'))
+            db.commit()
+            with self.start_bridge('', arguments=['--antigravity-logs'], home=root) as bridge:
+                data, errors = bridge.communicate(timeout=5)
+            self.assertEqual(bridge.returncode, 0, errors.decode())
+            self.assertNotIn(b'private-body', data)
+            self.assertEqual(json.loads(data), {
+                'home': str(home), 'incomplete': False, 'sessions': {'child': {
+                    'title': 'title', 'parent': 'root', 'steps': 3, 'project_id': 'p',
+                    'project': 'Example', 'directory': '/work/a b'}}})
+            self.assertEqual(db.execute('SELECT preview FROM conversation_summaries').fetchone(), ('private-body',))
+            db.close()
 
     def test_usage_home_returns_resolved_codex_directory_without_starting_codex(self):
         with tempfile.TemporaryDirectory(dir=MODULE.parent.parent) as root:

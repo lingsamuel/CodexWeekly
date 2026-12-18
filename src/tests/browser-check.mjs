@@ -484,6 +484,7 @@ async function verifySessionDetails(browser) {
   assert.equal(saved.args.settings.showWeeklyQuota, false);
   assert.equal(saved.args.settings.fiveHourShare, 21);
   await verifyHistoryWindow(page, quota, publish, waitHistory, completeHistory);
+  await verifyAntigravityHistory(page, quota, publish, waitHistory, completeHistory);
 
   const resetPanel = page.getByRole('region', { name: '社区追踪的额外重置' });
   await resetPanel.getByText('等待生效', { exact: true }).waitFor();
@@ -507,6 +508,95 @@ async function dragChart(page, chart, from, to) {
   await move(from);
   await page.mouse.down();
   await move(to);
+}
+
+async function verifyAntigravityHistory(page, quota, publish, waitHistory, completeHistory) {
+  const panel = page.locator('.trend-panel');
+  const chart = panel.locator('.history-chart');
+  const usage = panel.getByRole('region', { name: '选区用量' });
+  const codex = panel.getByRole('tab', { name: 'Codex' });
+  const agy = panel.getByRole('tab', { name: 'AGY' });
+  const select = panel.getByLabel('趋势模型组');
+  const last = name => page.evaluate(name => window.__sessionFixture.calls.findLast(c => c.command === name)?.args, name);
+  const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
+  const groups = ['gemini', '3p'].map((id, i) => ({ id, name: i ? 'Claude and GPT models' : 'Gemini Models',
+    windows: [{ ...quota, recordedAt: now, remainingPercent: i ? 53 : 87 }] }));
+  const subscription = { provider: 'antigravity', revision: 10, groups, historyGroups: groups, status: 'online' };
+  const points = groups.map(g => [86400, 3600, 0].map((delta, i) => ({ ...g.windows[0], segment: g.id,
+    recordedAt: now - delta, remainingPercent: g.windows[0].remainingPercent + 4 - i * 2 })));
+  assert.equal(await agy.count(), 0);
+  await publish({ subscriptions: [subscription], settings: { antigravityEnabled: true, antigravityPool: '3p' } });
+  await panel.getByRole('button', { name: '3 天' }).click();
+  await waitHistory(3);
+  await codex.press('ArrowRight');
+  await waitHistory(10);
+  assert.equal(await agy.getAttribute('aria-selected'), 'true');
+  assert.equal(await select.inputValue(), '3p');
+  const range = await last('get_history');
+  assert.equal(range.pool, '3p');
+  assert.equal(range.end - range.start, 72 * 3600);
+  await completeHistory(10, points[1]);
+  await completeHistory(3, []);
+  await chart.waitFor();
+  await chart.press('End');
+  await panel.getByText('剩余 53%', { exact: true }).waitFor();
+  await dragChart(page, chart, .2, .9);
+  await page.mouse.up();
+  await usage.waitFor();
+  assert.equal((await last('get_usage')).pool, '3p');
+  await select.selectOption('gemini');
+  await waitHistory(10);
+  await completeHistory(10, points[0]);
+  await page.evaluate(() => window.__sessionFixture.usageRequests.at(-1).reject('旧组响应'));
+  assert.equal(await usage.count(), 0);
+  assert.equal((await last('get_history')).pool, 'gemini');
+  await dragChart(page, chart, .3, .95);
+  await page.mouse.up();
+  await usage.waitFor();
+  const request = await last('get_usage');
+  assert.equal(request.revision, 10);
+  assert.equal(request.pool, 'gemini');
+  await page.evaluate(() => {
+    const { args, resolve } = window.__sessionFixture.usageRequests.at(-1);
+    resolve({ source: 'WSL · Ubuntu', sessions: [{
+      detail: { id: 'a', title: '整理测试记录', project: 'AGY 项目', projectGroupKey: 'p' },
+      createdMs: args.startMs, firstMs: args.startMs, lastMs: args.endMs - 1, messages: 1,
+      input: 600, cached: 500, output: 100, total: 700, agentTokens: 80,
+      breakdown: [{ model: 'gemini-4-neon-high', effort: null, messages: 1, total: 700, agentTokens: 80 }],
+    }], unknown: [], incomplete: false, quotaUsed: 2.5, quotaPartial: true, unassignedTokens: 0 });
+  });
+  await usage.getByText('整理测试记录', { exact: true }).waitFor();
+  assert.match(await usage.innerText(), /Gemini Models/);
+  assert.match(await usage.innerText(), /2.5 个百分点/);
+  assert.doesNotMatch(await usage.innerText(), /预估|校准|档位|当前账号/);
+  await usage.getByRole('button', { name: '按项目' }).click();
+  await usage.getByText('AGY 项目', { exact: true }).click();
+  await usage.getByText('整理测试记录', { exact: true }).click();
+  await usage.locator('tbody').waitFor();
+  assert.doesNotMatch(await usage.innerText(), /其中推理输出|档位|预估/);
+  await usage.getByRole('button', { name: '按模型' }).click();
+  await usage.getByText('gemini-4-neon-high', { exact: true }).click();
+  await usage.locator('tbody').waitFor();
+  for (const [width, zoom] of [[1040, 1], [1040, 1.5], [410, 1]]) {
+    await page.setViewportSize({ width, height: 850 });
+    await panel.evaluate((el, zoom) => { el.style.zoom = zoom; }, zoom);
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'AGY 面板不横向溢出');
+    await panel.screenshot({ path: path.join(output, `agy-${width}-${zoom}.png`) });
+  }
+  await page.setViewportSize({ width: 1040, height: 760 });
+  await publish({ subscriptions: [{ ...subscription, status: 'offline', groups: [] }] });
+  await panel.getByText(/同步失败，仅显示本地记录/).waitFor();
+  assert.equal(await usage.count(), 1);
+  await publish({ subscriptions: [{ ...subscription, revision: 11, status: 'offline', groups: [], historyGroups: [] }] });
+  await panel.getByText('这个时间范围还没有记录').waitFor();
+  assert.equal(await usage.count(), 0);
+  await agy.press('Home');
+  await waitHistory(3);
+  assert.equal((await last('get_history')).pool, undefined);
+  await completeHistory(3);
+  await publish({ subscriptions: [], settings: { antigravityEnabled: false } });
+  await agy.waitFor({ state: 'detached' });
+  await chart.waitFor();
 }
 
 async function verifyHistoryWindow(page, quota, publish, waitHistory, completeHistory) {

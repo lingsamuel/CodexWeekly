@@ -1,3 +1,4 @@
+mod antigravity;
 mod estimate;
 mod events;
 mod index;
@@ -5,6 +6,7 @@ mod resume;
 
 use super::{HistoryPoint, Store};
 use crate::activity::SessionDetail;
+pub use antigravity::AntigravityLogs;
 pub use estimate::Calibration;
 use events::LogState;
 use rusqlite::params;
@@ -91,9 +93,14 @@ impl Store {
         range: Range<i64>,
         cutoff: i64,
     ) -> Result<UsageReport, UsageError> {
-        let (mut logs, mut incomplete) = self.index_logs(home, source, cutoff)?;
-        let history = self.history(account, 0, i64::MAX)?;
-        let (quota_used, quota_partial) = Self::quota_change(&history, &range);
+        self.usage_report(home, source, account, range, cutoff, None)
+    }
+
+    fn retain_account_logs(
+        &self,
+        account: &str,
+        logs: &mut HashMap<i64, LogState>,
+    ) -> rusqlite::Result<()> {
         let mut statement = self.account_query("SELECT key FROM account_history")?;
         let keys = statement
             .query_map([account], |row| row.get::<_, String>(0))?
@@ -111,6 +118,33 @@ impl Store {
                     None => !known.contains(&log.thread),
                 }
         });
+        Ok(())
+    }
+
+    fn usage_report(
+        &self,
+        home: &Path,
+        source: &str,
+        account: &str,
+        range: Range<i64>,
+        cutoff: i64,
+        agy: Option<&AntigravityLogs>,
+    ) -> Result<UsageReport, UsageError> {
+        let (mut logs, mut incomplete) = match self.index_logs(home, source, cutoff, agy.is_some())
+        {
+            Ok(index) => index,
+            Err(UsageError::Unavailable | UsageError::Io(_)) if agy.is_some() => {
+                (HashMap::new(), true)
+            }
+            Err(err) => return Err(err),
+        };
+        let history = self.history(account, 0, i64::MAX)?;
+        let (quota_used, quota_partial) = Self::quota_change(&history, &range);
+        if let Some(metadata) = agy {
+            incomplete |= metadata.attach_parents(&mut logs);
+        } else {
+            self.retain_account_logs(account, &mut logs)?;
+        }
         let threads = logs
             .values()
             .map(|log| (log.thread.as_str(), log))
@@ -119,7 +153,11 @@ impl Store {
             .iter()
             .map(|(&id, log)| (id, root_thread(log, &threads)))
             .collect::<HashMap<_, _>>();
-        let mut samples = estimate::samples(&history, cutoff);
+        let mut samples = if agy.is_some() {
+            Vec::new()
+        } else {
+            estimate::samples(&history, cutoff)
+        };
         let totals = self.usage_totals(range, &logs, &roots, &mut samples, &mut incomplete)?;
         let mut report = UsageReport {
             source: source.to_owned(),
@@ -136,7 +174,7 @@ impl Store {
         for (id, mut entry) in totals {
             let origin = &logs[&id];
             let Some(root) = roots[&id] else {
-                if origin.account.is_some() {
+                if agy.is_some() || origin.account.is_some() {
                     report.unassigned_tokens += entry.total;
                 } else {
                     report.unknown_unassigned_tokens += entry.total;
@@ -145,13 +183,23 @@ impl Store {
                 continue;
             };
             // 账号未知的子代理不能凭父链推定账号。
-            let unknown = origin.account.is_none() || root.account.is_none();
-            if !unknown {
+            let unknown = agy.is_none() && (origin.account.is_none() || root.account.is_none());
+            if !unknown && agy.is_none() {
                 for part in &mut entry.breakdown {
                     part.estimate(&report.calibration);
                 }
             }
             if origin.parent.is_some() {
+                // AGY 的父子关系来自本次只读摘要，可能在首次索引后才可用。
+                if agy.is_some() {
+                    entry.messages = 0;
+                    for part in &mut entry.breakdown {
+                        part.messages = 0;
+                    }
+                    if entry.total == 0 {
+                        continue;
+                    }
+                }
                 entry.detail = root.detail();
                 entry.created_ms = root.created;
             }
@@ -165,9 +213,15 @@ impl Store {
                 }
             }
         }
-        let titles = read_titles(home, groups.keys().map(|(_, id)| id.as_str()).collect());
+        let titles = agy
+            .is_none()
+            .then(|| read_titles(home, groups.keys().map(|(_, id)| id.as_str()).collect()));
         for ((unknown, id), mut session) in groups {
-            session.detail.title = titles.get(id).cloned();
+            if let Some(detail) = agy.and_then(|logs| logs.detail(id)) {
+                session.detail = detail;
+            } else if let Some(titles) = &titles {
+                session.detail.title = titles.get(id).cloned();
+            }
             if unknown {
                 report.unknown.push(session);
             } else {

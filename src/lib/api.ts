@@ -11,7 +11,7 @@ export const initialSnapshot: AppSnapshot = {
   activation: null, earlyWeeklyResetAt: null, codexShort: null, subscriptions: [],
   settings: { source: 'wsl', distro: '', pollIntervalSecs: 60, autoStartWeeklyWindow: true,
     antigravityEnabled: false, antigravityPool: '', grokEnabled: false,
-    showFiveHourQuota: true, showWeeklyQuota: true, fiveHourShare: 40 }, version: '0.1.36',
+    showFiveHourQuota: true, showWeeklyQuota: true, fiveHourShare: 40 }, version: '0.1.37',
 };
 const now = Math.floor(Date.now() / 1000);
 const demoSession = (id: string, title: string, project: string, completionId: string | null = null): SessionDetail =>
@@ -37,7 +37,8 @@ if (demoMode && params.get('subscriptions') === '1') {
   demoSnapshot = { ...demoSnapshot, codexShort: short, settings: { ...demoSnapshot.settings,
     antigravityEnabled: true, grokEnabled: true }, subscriptions: [
     { provider: 'antigravity', status: 'online', error: null, groups: [{ id: 'gemini', name: 'Gemini Models',
-      windows: [{ ...weekly, remainingPercent: 95 }, { ...short, remainingPercent: 39 }] }] },
+      windows: [{ ...weekly, remainingPercent: 95 }, { ...short, remainingPercent: 39 }] },
+      { id: '3p', name: 'Claude and GPT models', windows: [{ ...weekly, remainingPercent: 68 }] }] },
     { provider: 'grok', status: 'online', error: null, groups: [{ id: 'plan', name: '周额度',
       windows: [{ ...weekly, remainingPercent: 82 }] }] },
   ] };
@@ -64,8 +65,8 @@ export async function subscribeState(callback: (snapshot: AppSnapshot) => void):
   return listen<AppSnapshot>('state-changed', event => callback(event.payload));
 }
 /** 图表与本地数据库共用绝对秒数，切换窗口不改变同一时刻的历史读数。 */
-export async function getHistory(start: number, end: number, revision: number): Promise<HistoryPoint[]> {
-  if (!demoMode) return command('get_history', { start, end, revision });
+export async function getHistory(start: number, end: number, revision: number, pool?: string): Promise<HistoryPoint[]> {
+  if (!demoMode) return command('get_history', { start, end, revision, pool });
   // 演示曲线按固定的 15 分钟间隔生成，平移时相邻窗口有相同的重叠部分。
   const step = 900;
   const first = now + Math.ceil((start - now) / step) * step;
@@ -76,16 +77,17 @@ export async function getHistory(start: number, end: number, revision: number): 
     const reset = demoSnapshot.quota!.resetsAt!;
     const resetsAt = reset + Math.ceil((recordedAt - reset + 1) / week) * week;
     const days = (recordedAt - resetsAt + week) / 86400;
+    const daily = pool === 'gemini' ? 1.25 : pool ? 8 : 6.75;
     return {
-      recordedAt, remainingPercent: Math.round((100 - 6.75 * days + Math.sin(days * Math.PI * 2)) * 10) / 10,
+      recordedAt, remainingPercent: Math.round((100 - daily * days + Math.sin(days * Math.PI * 2)) * 10) / 10,
       resetsAt, windowMinutes: 10080, segment: String(resetsAt),
     };
   });
 }
 
 /** 选区按左闭右开的 Unix 毫秒查询。演示从已提交的曲线取样，取消预览不会改变分析数据。 */
-export async function getUsage(startMs: number, endMs: number, revision: number, demoHistory: HistoryPoint[]): Promise<UsageResult> {
-  if (!demoMode) return command('get_usage', { startMs, endMs, revision });
+export async function getUsage(startMs: number, endMs: number, revision: number, demoHistory: HistoryPoint[], pool?: string): Promise<UsageResult> {
+  if (!demoMode) return command('get_usage', { startMs, endMs, revision, pool });
   // 在演示曲线上放置独立的会话活动，移动边界时同一条活动只落在一个区间里。
   const details = [...workingDetails, ...unreadCompletedDetails];
   const sessions = details.map((detail, i) => {
@@ -107,18 +109,20 @@ export async function getUsage(startMs: number, endMs: number, revision: number,
       estimatedQuota: .01 * i, estimatedTokens: agentTokens, incomplete: false });
     return {
       detail, createdMs: i % 2 ? time : time - 31 * 86400_000, firstMs: time, lastMs: time, messages: i,
-      total, input, cached: 1900 * (i + 1), output, reasoning: 360, agentTokens, breakdown,
+      total, input, cached: 1900 * (i + 1), output, reasoning: 360, agentTokens,
+      breakdown: pool ? [{ model: i % 2 ? 'gemini-4-neon-high' : 'gemini-4-hydrogen-tiered-high',
+        effort: null, messages: i, total, agentTokens, estimatedQuota: null, estimatedTokens: 0, incomplete: false }] : breakdown,
     };
   }).filter(item => item.firstMs >= startMs && item.firstMs < endMs);
   let quotaUsed = null;
   for (let i = 1; i < demoHistory.length; i++) {
     const point = demoHistory[i], before = demoHistory[i - 1];
     if (point.recordedAt * 1000 < startMs || point.recordedAt * 1000 >= endMs || point.segment !== before.segment) continue;
-    quotaUsed = (quotaUsed ?? 0) + before.remainingPercent - point.remainingPercent;
+    quotaUsed = (quotaUsed ?? 0) + Math.max(0, before.remainingPercent - point.remainingPercent);
   }
   const { source, distro } = demoSnapshot.settings;
   return {
-    source: source === 'windows' ? 'Windows 本机' : `WSL · ${distro || 'Ubuntu'}`,
+    source: pool ? 'WSL · Ubuntu' : source === 'windows' ? 'Windows 本机' : `WSL · ${distro || 'Ubuntu'}`,
     calibration: { samples: 12, startMs: (now - 604800) * 1000, endMs: now * 1000, rates: [
       { model: 'gpt-6.2-sol', input: 2, cached: .1, output: 10, coefficient: .1 },
       { model: 'gpt-6.3-astra', input: 8, cached: .4, output: 40, coefficient: .04 },

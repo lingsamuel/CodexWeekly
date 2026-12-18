@@ -88,7 +88,8 @@ impl Store {
     /// 最后一次确认时间可能晚于该余量的首次出现时间。
     pub fn latest(&self) -> rusqlite::Result<Option<ParsedQuota>> {
         self.connection.query_row(
-            "SELECT account_key,last_at,remaining_percent,last_resets_at,window_minutes FROM samples ORDER BY recorded_at DESC,rowid DESC LIMIT 1",
+            "SELECT account_key,last_at,remaining_percent,last_resets_at,window_minutes FROM samples
+             WHERE account_key NOT GLOB 'agy:*' ORDER BY recorded_at DESC,rowid DESC LIMIT 1",
             [], quota_row,
         ).optional()
     }

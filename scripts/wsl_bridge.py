@@ -124,6 +124,44 @@ def codex_home():
     return pathlib.Path(os.environ.get('CODEX_HOME') or pathlib.Path.home() / '.codex').resolve()
 
 
+def antigravity_logs():
+    """只在分析选区时读取归属信息。由 WSL 本地 SQLite 读取已提交的 WAL。"""
+    import sqlite3
+    from contextlib import closing
+    from urllib.parse import unquote, urlsplit
+
+    root = pathlib.Path.home() / '.gemini'
+    home = root / 'antigravity-cli'
+    sessions = {}
+    projects = {}
+    for path in (root / 'config' / 'projects').glob('*.json'):
+        try:
+            project = json.loads(path.read_text(encoding='utf-8'))
+            projects[project['id']] = project['name']
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    result = {'home': str(home), 'sessions': sessions, 'incomplete': False}
+    uri = (home / 'conversation_summaries.db').as_uri() + '?mode=ro'
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+            for cid, parent, steps, title, project, workspaces in db.execute(
+                    'SELECT conversation_id, parent_conversation_id, step_count, title, '
+                    'project_id, workspace_uris FROM conversation_summaries'):
+                directory = None
+                try:
+                    paths = json.loads(workspaces or '[]')
+                    if len(paths) == 1 and paths[0].startswith('file:'):
+                        directory = unquote(urlsplit(paths[0]).path)
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    pass
+                sessions[cid] = {'parent': parent or None, 'steps': steps or 0, 'title': title,
+                                 'project_id': project or None, 'project': projects.get(project),
+                                 'directory': directory}
+    except sqlite3.Error:
+        result['incomplete'] = True
+    return result
+
+
 def relay_weekly_activation(command, arguments):
     """独立 Codex 目录仅引用已有的文件型登录，临时文件随进程退出清理。"""
     credentials = codex_home() / 'auth.json'
@@ -146,6 +184,9 @@ def main():
             load_shell_environment()
         if '--usage-home' in sys.argv:
             print(json.dumps(str(codex_home())), flush=True)
+            return 0
+        if '--antigravity-logs' in sys.argv:
+            print(json.dumps(antigravity_logs()), flush=True)
             return 0
         if '--antigravity-usage' in sys.argv:
             return relay_quota_stdio([locate_cli("agy", (".local/bin",)), "usage", "--json"])

@@ -29,6 +29,9 @@ export interface QuotaGroup {
 export interface SubscriptionSnapshot {
   provider: Exclude<Provider, 'codex'>;
   groups: QuotaGroup[];
+  revision?: number;
+  historyGroups?: QuotaGroup[];
+  historyError?: string;
   status: AppSnapshot['status'];
   error: string | null;
 }

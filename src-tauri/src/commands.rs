@@ -4,7 +4,10 @@ use crate::{
     state::{broadcast, history_cutoff, now, AppSnapshot, AppState},
     windows,
 };
-use limit_core::{settings::Settings, store::HistoryPoint};
+use limit_core::{
+    settings::Settings,
+    store::{HistoryPoint, Store},
+};
 use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
@@ -18,21 +21,27 @@ pub fn get_history(
     start: i64,
     end: i64,
     revision: u64,
+    pool: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<HistoryPoint>, String> {
     let data = state.lock()?;
-    if data.history_revision != revision {
-        return Ok(Vec::new());
-    }
-    let Some(quota) = &data.quota else {
-        return Ok(Vec::new());
+    let key = if let Some(pool) = pool {
+        let Some(source) = data.antigravity_source(revision, &pool) else {
+            return Ok(Vec::new());
+        };
+        Store::antigravity_key(source.cache_key(), &pool)
+    } else {
+        let Some(quota) = data
+            .quota
+            .as_ref()
+            .filter(|_| data.history_revision == revision)
+        else {
+            return Ok(Vec::new());
+        };
+        quota.account_key.clone()
     };
     data.store
-        .history(
-            &quota.account_key,
-            start.max(history_cutoff()),
-            end.min(now()),
-        )
+        .history(&key, start.max(history_cutoff()), end.min(now()))
         .map_err(|_| "无法读取本地历史，请检查应用数据目录。".into())
 }
 
@@ -57,6 +66,11 @@ pub fn update_settings(
     data.store
         .save_preferences(&preferences)
         .map_err(|_| "设置保存失败，请检查应用数据目录。".to_string())?;
+    for item in &mut data.subscriptions {
+        if !item.enabled(&preferences.settings) {
+            item.reset();
+        }
+    }
     data.preferences = preferences;
     if display_only {
         drop(data);

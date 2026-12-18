@@ -93,18 +93,23 @@ impl SessionThread {
         let mut detail = SessionDetail::from_directory(self.id.clone(), self.cwd.as_deref());
         detail.completion_id = completion_id;
         detail.title = self.title.clone();
-        detail.project_id = self.project_id.clone();
-        if let Some(project_id) = &self.project_id {
-            detail.project_group_key = Some(format!(
-                "project:{:x}",
-                Sha256::digest(project_id.as_bytes())
-            ));
-        }
+        detail.set_project(self.project_id.clone());
         detail
     }
 }
 
 impl SessionDetail {
+    /// 归属按项目标识区分，同名项目和工作目录不会合并。
+    pub(crate) fn set_project(&mut self, id: Option<String>) {
+        self.project_id = id;
+        if let Some(project_id) = &self.project_id {
+            self.project_group_key = Some(format!(
+                "project:{:x}",
+                Sha256::digest(project_id.as_bytes())
+            ));
+        }
+    }
+
     /// 日志只保留目录末级名称和分组散列，避免将完整工作路径写入索引。
     pub(crate) fn from_directory(id: String, cwd: Option<&str>) -> Self {
         let directory = cwd.and_then(display_directory);

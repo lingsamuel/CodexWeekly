@@ -18,13 +18,15 @@ python3 -m unittest discover -s scripts -p 'test_*.py'             # WSL 桥接�
 ## 2. 浏览器回归与发布资源 CSP 检查
 
 运行 `node src/tests/browser-check.mjs`（需先完成 `npm run build`）：
-- 验证悬浮窗单/双窗口、时间指针、额外重置、多订阅轮播、会话气泡展开/计时、主面板时间轴实时预览与选区用量分析。
+- 验证悬浮窗单/双窗口、时间指针、额外重置、多订阅轮播、会话气泡展开/计时、主面板时间轴实时预览与选区用量分析，以及 Codex / AGY 切换、换组、离线回显和旧请求隔离。
 - 校验发布资源在生产 CSP 下违规数为 0、页面运行错误为 0，且自动生成 16384 字节托盘 RGBA。
 - 涉及视觉布局改动时，检查生成的截图（含 100% / 150% 缩放与窄窗口无溢出）。
 
 ## 3. 依赖本地真实数据的可选测试
 
-核心库包含 3 项默认 `#[ignore]` 的真实数据核对测试（需提供独立 SQLite 备份快照，**严禁直接指向正在运行的生产数据库**；SQL 导出需保留 `PRAGMA user_version`）：
+本机 WSL 安装 AGY 且有两份对应的 transcript 时，可运行 `cargo test -p limit-core --locked --test antigravity compare_local_antigravity_transcripts -- --ignored --nocapture`。该项只读本机日志与会话摘要，用内存索引对比完整 transcript 的计数。核对期间避免向测试会话追加消息。
+
+Codex 核心库另有 3 项默认 `#[ignore]` 的真实数据核对测试（需提供独立 SQLite 备份快照，**严禁直接指向正在运行的生产数据库**；SQL 导出需保留 `PRAGMA user_version`）：
 
 ```sh
 # 1) 单会话逐响应对比

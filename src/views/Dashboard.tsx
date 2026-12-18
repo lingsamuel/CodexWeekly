@@ -124,7 +124,7 @@ export function Dashboard() {
       </footer>
     </section>
 
-    <HistoryPanel key={`${snapshot.sourceRevision}:${snapshot.historyRevision}`} snapshot={snapshot} />
+    <HistoryPanel snapshot={snapshot} />
 
     {subscriptions.length > 0 && <section className="panel subscriptions-panel" aria-labelledby="subscriptions-title">
       <h2 id="subscriptions-title">其他订阅额度</h2>

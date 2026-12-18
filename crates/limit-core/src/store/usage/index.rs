@@ -76,11 +76,20 @@ impl Store {
         home: &Path,
         source: &str,
         cutoff: i64,
+        agy: bool,
     ) -> Result<(HashMap<i64, LogState>, bool), UsageError> {
         let mut logs = self.checkpoints(source)?;
         let mut active = HashMap::new();
         let mut dirs = Vec::new();
-        for name in ["sessions", "archived_sessions"] {
+        if home.as_os_str().is_empty() {
+            return Err(UsageError::Unavailable);
+        }
+        let folders: &[&str] = if agy {
+            &["brain"]
+        } else {
+            &["sessions", "archived_sessions"]
+        };
+        for name in folders {
             let dir = home.join(name);
             if dir.try_exists()? {
                 dirs.push(dir);
@@ -101,24 +110,40 @@ impl Store {
             };
             readable = true;
             for entry in entries {
-                let Ok((path, meta)) = entry.and_then(|e| Ok((e.path(), e.metadata()?))) else {
+                let Ok((mut path, mut meta)) = entry.and_then(|e| Ok((e.path(), e.metadata()?)))
+                else {
                     incomplete = true;
                     continue;
                 };
-                if meta.is_dir() {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if agy {
+                    // 每个会话只读一份 transcript，跳过 brain 下的其他产物。
+                    if !meta.is_dir() {
+                        continue;
+                    }
+                    match super::antigravity::transcript(&path) {
+                        Ok(Some((file, info))) => {
+                            path = file;
+                            meta = info;
+                        }
+                        Ok(None) => continue,
+                        Err(_) => {
+                            incomplete = true;
+                            continue;
+                        }
+                    }
+                } else if meta.is_dir() {
                     dirs.push(path);
                     continue;
-                }
-                if !meta.is_file() || path.extension().is_none_or(|s| s != "jsonl") {
+                } else if !meta.is_file() || path.extension().is_none_or(|s| s != "jsonl") {
                     continue;
                 }
-                let name = path.file_name().unwrap().to_string_lossy();
                 let modified = meta
                     .modified()?
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos() as i64;
-                let checkpoint = match logs.remove(name.as_ref()) {
+                let checkpoint = match logs.remove(&name) {
                     Some(c)
                         if c.position > 0 && c.modified == modified && c.position == meta.len() =>
                     {
@@ -128,7 +153,15 @@ impl Store {
                     previous => previous,
                 };
                 // 先独立读完增量再开短事务，避免跨文件 I/O 阻塞其他额度采集。
-                match read_changes(&path, source, checkpoint, modified, meta.len(), cutoff) {
+                match read_changes(
+                    &path,
+                    source,
+                    checkpoint,
+                    modified,
+                    meta.len(),
+                    cutoff,
+                    agy.then_some(name.as_str()),
+                ) {
                     Ok((mut next, events, replace)) => {
                         let id = self.write_log(source, &name, &mut next, events, replace)?;
                         active.insert(id, next.state);
@@ -296,6 +329,7 @@ fn read_changes(
     modified: i64,
     len: u64,
     cutoff: i64,
+    agy_thread: Option<&str>,
 ) -> io::Result<(Checkpoint, Vec<LogEntry>, bool)> {
     let mut file = File::open(path)?;
     let mut position = 0;
@@ -307,6 +341,9 @@ fn read_changes(
         }
     }
     let replace = state.is_none();
+    if let Some(thread) = agy_thread {
+        state.get_or_insert_with(|| LogState::antigravity(thread.to_owned()));
+    }
     file.seek(SeekFrom::Start(position))?;
     let mut reader = BufReader::with_capacity(256 * 1024, (&mut file).take(len - position));
     let mut events = Vec::new();

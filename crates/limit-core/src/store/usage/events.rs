@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// 断点处需恢复的信息。特意不保存原始会话头、提示词和消息内容。
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct LogState {
     pub thread: String,
     pub account: Option<String>,
@@ -15,7 +15,9 @@ pub(super) struct LogState {
     group: Option<String>,
     forked: bool,
     pub included: bool,
-    last_ms: Option<i64>,
+    pub last_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agy_steps: Option<u64>,
     has_responses: bool,
     previous: Option<i64>,
     // 旧协议的消息和累计快照只有轮次边界，没有自己的 turn_id。
@@ -130,6 +132,15 @@ fn millis(time: &str) -> Option<i64> {
 }
 
 impl LogState {
+    pub fn antigravity(thread: String) -> Self {
+        Self {
+            thread,
+            included: true,
+            agy_steps: Some(0),
+            ..Self::default()
+        }
+    }
+
     pub fn header(line: &[u8], source_key: &str) -> Option<Self> {
         let record: Value = serde_json::from_slice(line).ok()?;
         if record["type"] != "session_meta" {
@@ -174,10 +185,7 @@ impl LogState {
             forked,
             resume,
             included,
-            last_ms: None,
-            has_responses: false,
-            previous: None,
-            active_turn: None,
+            ..Self::default()
         })
     }
 
@@ -190,7 +198,12 @@ impl LogState {
 
     /// 只对缺失记录附近的区间提示不完整，避免一次坏行污染其他日期的统计。
     pub fn entry(&mut self, line: &[u8], position: u64) -> Option<LogEntry> {
-        match self.parse_event(line, position) {
+        let parsed = if self.agy_steps.is_some() {
+            super::antigravity::parse_step(self, line)
+        } else {
+            self.parse_event(line, position)
+        };
+        match parsed {
             Ok(event) => event,
             Err(()) => {
                 let time = self.last_ms.or(self.created)?;
