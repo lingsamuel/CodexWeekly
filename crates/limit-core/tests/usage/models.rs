@@ -287,16 +287,20 @@ fn migrate_local_snapshot_and_compare_events() {
     ]{
         assert_eq!(current.query_row(statement,[],|r|r.get::<_,i64>(0)).unwrap(),0);
     }
-    let (old, now): (i64, i64) = current
+    // 旧版没有索引压缩日志。只允许此前不在快照中的压缩文件带来额外事件。
+    let (old, now, backfilled): (i64, i64, i64) = current
         .query_row(
-            "SELECT (SELECT count(*) FROM prior.usage_events),
-        (SELECT count(*) FROM main.usage_events WHERE at_ms BETWEEN ?1 AND ?2)",
+            "SELECT (SELECT count(*) FROM prior.usage_events), count(*),
+                    count(*) FILTER (WHERE l.filename GLOB '*.jsonl.zst' AND
+                        l.id NOT IN (SELECT id FROM prior.usage_logs))
+             FROM main.usage_events e JOIN main.usage_logs l ON l.id=e.log_id
+             WHERE e.at_ms BETWEEN ?1 AND ?2",
             [from, to],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert_eq!(old, now);
-    println!("原有事件 {old} 条全部一致");
+    assert_eq!(old + backfilled, now);
+    println!("原有事件 {old} 条全部一致，压缩日志补入 {backfilled} 条");
 }
 
 #[test]

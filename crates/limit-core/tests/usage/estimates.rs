@@ -175,8 +175,10 @@ fn compare_local_quota_estimates() {
         let mut total = 0.;
         let mut covered = 0;
         let mut tokens = 0;
+        let mut messages = 0;
         for s in &report.sessions {
             tokens += s.total;
+            messages += s.messages;
             for part in &s.breakdown {
                 assert!(part.estimated_tokens <= part.total);
                 if let Some(q) = part.estimated_quota {
@@ -187,13 +189,14 @@ fn compare_local_quota_estimates() {
             }
         }
         println!(
-            "{:?}，校准 {} 段，会话 {}，覆盖 {covered}/{tokens}，估算 {total:.4}，观测 {:?}",
+            "{:?}，校准 {} 段，会话 {}，消息 {messages}，覆盖 {covered}/{tokens}，估算 {total:.4}，观测 {:?}，不完整 {}",
             start.elapsed(),
             report.calibration.samples,
             report.sessions.len(),
-            report.quota_used
+            report.quota_used,
+            report.incomplete
         );
-        (total, covered, tokens)
+        (total, covered, tokens, messages)
     };
     let all = query(from..to);
     let mid = (from + to) / 2;
@@ -201,6 +204,7 @@ fn compare_local_quota_estimates() {
     let second = query(mid..to);
     assert!(all.0 > 0. && (all.0 - first.0 - second.0).abs() < 1e-8);
     assert_eq!((all.1, all.2), (first.1 + second.1, first.2 + second.2));
+    assert_eq!(all.3, first.3 + second.3);
 }
 
 #[test]

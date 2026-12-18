@@ -144,6 +144,91 @@ fn resume_and_incremental_index_respect_boundaries_and_archive_moves() {
 }
 
 #[test]
+fn zstd_logs_count_archived_and_active_sessions_once_across_compression() {
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = log(home.path(), "root", Some("a"), None);
+    let legacy = row(3, "event_msg", json!({"type":"user_message"}));
+    append(&root, &(user(0, "m") + &tokens(1, "r", 12) + &legacy));
+    let child = log(home.path(), "child", Some("a"), Some("root"));
+    append(
+        &child,
+        &(tokens(2, "child", 30) + &tokens(10, "outside", 99)),
+    );
+    let store = Store::memory().unwrap();
+    let key = account("a").account_key;
+    let check = || {
+        let report = store
+            .usage(home.path(), "wsl", &key, TODAY..TODAY + 10, 0)
+            .unwrap();
+        assert!(!report.incomplete);
+        assert_eq!(report.sessions.len(), 1);
+        let s = &report.sessions[0];
+        assert_eq!((s.messages, s.total, s.agent_tokens), (2, 42, 30));
+    };
+    check();
+    let archive = home.path().join("archived_sessions");
+    fs::create_dir(&archive).unwrap();
+    for (plain, compressed) in [
+        (&root, archive.join("rollout-root.jsonl.zst")),
+        (&child, child.with_extension("jsonl.zst")),
+    ] {
+        let bytes = zstd::encode_all(fs::File::open(plain).unwrap(), 1).unwrap();
+        fs::write(compressed, bytes).unwrap();
+    }
+    fs::write(archive.join("unrelated.zst"), b"not a log").unwrap();
+    check();
+    fs::remove_file(&root).unwrap();
+    fs::remove_file(&child).unwrap();
+    check();
+}
+
+#[test]
+fn zstd_reloads_changed_frames_without_publishing_truncated_input() {
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = log(home.path(), "root", Some("a"), None);
+    append(&path, &tokens(0, "first", 12));
+    let mut frames = zstd::encode_all(fs::File::open(&path).unwrap(), 1).unwrap();
+    fs::remove_file(&path).unwrap();
+    let path = path.with_extension("jsonl.zst");
+    let db = home.path().join("index.sqlite3");
+    let store = Store::open(&db).unwrap();
+    let key = account("a").account_key;
+    let query = || {
+        store
+            .usage(home.path(), "wsl", &key, TODAY..TODAY + 10, 0)
+            .unwrap()
+    };
+    fs::write(&path, &frames).unwrap();
+    assert_eq!(query().sessions[0].total, 12);
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    let indexed_bytes = || {
+        connection
+            .query_row("SELECT position FROM usage_logs", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(indexed_bytes(), frames.len() as i64);
+    frames.extend(zstd::encode_all(tokens(1, "second", 23).as_bytes(), 1).unwrap());
+    fs::write(&path, &frames[..frames.len() - 1]).unwrap();
+    let broken = query();
+    assert!(broken.incomplete);
+    assert!(broken.sessions.is_empty());
+    assert_eq!(
+        connection
+            .query_row("SELECT sum(total) FROM usage_events", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        12
+    );
+    fs::write(&path, &frames).unwrap();
+    let complete = query();
+    assert!(!complete.incomplete);
+    assert_eq!(complete.sessions[0].total, 35);
+    assert_eq!(indexed_bytes(), frames.len() as i64);
+}
+
+#[test]
 fn groups_descendants_and_isolates_foreign_unknown_and_missing_parents() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let home = dir.path();

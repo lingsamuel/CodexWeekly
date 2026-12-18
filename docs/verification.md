@@ -39,7 +39,7 @@ CODEX_USAGE_SAMPLE=/path/to/session.jsonl \
 CODEX_USAGE_SNAPSHOT=/path/to/weekly.sqlite3 CODEX_USAGE_HOME=/path/to/.codex \
   cargo test -p limit-core --locked --test usage migrate_local_snapshot_and_compare_events -- --ignored --nocapture
 
-# 3) 真实选区周额度估算对比（左闭右开 Unix 毫秒）
+# 3) 真实选区周额度估算对比（左闭右开 Unix 毫秒，需包含已校准且有单价的模型用量）
 CODEX_USAGE_SNAPSHOT=/path/to/weekly.sqlite3 CODEX_USAGE_HOME=/path/to/.codex \
   CODEX_USAGE_FROM_MS=<start_ms> CODEX_USAGE_TO_MS=<end_ms> \
   cargo test -p limit-core --locked --test usage compare_local_quota_estimates -- --ignored --nocapture

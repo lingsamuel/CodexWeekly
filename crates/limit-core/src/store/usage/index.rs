@@ -155,7 +155,9 @@ impl Store {
                 } else if meta.is_dir() {
                     dirs.push(path);
                     continue;
-                } else if !meta.is_file() || path.extension().is_none_or(|s| s != "jsonl") {
+                } else if !meta.is_file()
+                    || !(name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
+                {
                     continue;
                 }
                 let modified = meta
@@ -357,13 +359,16 @@ fn read_changes(
     subscription: Option<(&SubscriptionLogs, &str)>,
 ) -> io::Result<(Checkpoint, Vec<LogEntry>, bool)> {
     let mut file = File::open(path)?;
+    // 压缩文件按物理大小和修改时间复用整份索引。变化后从头解码，不能用压缩偏移续读 JSONL。
+    let compressed = path.extension().is_some_and(|ext| ext == "zst");
     let mut position = 0;
     let mut state = None;
-    if let Some(old) = previous {
+    if let Some(old) = previous.filter(|_| !compressed) {
         if old.position > 0 && old.position < len && old.guard == guard(&mut file, old.position)? {
             position = old.position;
             state = Some(old.state);
         }
+        file.seek(SeekFrom::Start(position))?;
     }
     let replace = state.is_none();
     let mut grok = None;
@@ -375,8 +380,15 @@ fn read_changes(
             grok = Some(logs.fork_time(thread)?);
         }
     }
-    file.seek(SeekFrom::Start(position))?;
-    let mut reader = BufReader::with_capacity(256 * 1024, (&mut file).take(len - position));
+    let mut input = (&mut file).take(len - position);
+    let mut decoder;
+    let stream: &mut dyn Read = if compressed {
+        decoder = zstd::Decoder::new(input)?;
+        &mut decoder
+    } else {
+        &mut input
+    };
+    let mut reader = BufReader::with_capacity(256 * 1024, stream);
     let mut events = Vec::new();
     let mut line = Vec::new();
     loop {
@@ -419,12 +431,18 @@ fn read_changes(
     if grok.is_some() && cutoff > 0 {
         events.retain(|entry| matches!(entry, LogEntry::Activity(e) if e.time >= cutoff));
     }
+    // 解析期间 position 是解压后的行尾偏移，保证旧消息与原文件共用去重键。
+    let (position, guard) = if compressed {
+        (len, Vec::new())
+    } else {
+        (position, guard(&mut file, position)?)
+    };
     Ok((
         Checkpoint {
             id: 0,
             modified,
             position,
-            guard: guard(&mut file, position)?,
+            guard,
             state,
         },
         events,
