@@ -64,4 +64,5 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-overlay-recovery.ps1 \
 - 实机只读诊断（不启动界面、不改状态）：
   - `CodexWeekly.exe --diagnose <out.json> [--source windows|wsl --distro <name>]`
   - `CodexWeekly.exe --diagnose <out.json> --provider antigravity|grok`
+    - Grok 在默认 WSL 发行版使用已登录的 Unified 2.x。对照 `grok usage --json`，确认诊断中的周期、重置时间和剩余百分比（`100 - usedPercent`）一致。
   - `CodexWeekly.exe --diagnose-sessions <out.json> [--source windows|wsl --distro <name>]`

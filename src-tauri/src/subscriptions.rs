@@ -31,7 +31,7 @@ impl Provider {
     fn unavailable(self) -> &'static str {
         match self {
             Self::Antigravity => "请在默认 WSL 发行版确认已登录 Antigravity，并检查 agy usage --json。",
-            Self::Grok => "请在默认 WSL 发行版确认 Grok 已登录，检查 grok usage --json。若提示无订阅数据，可先在 Grok 内运行 /usage。",
+            Self::Grok => "Grok 仅支持 Unified 2.x。请在默认 WSL 发行版用 grok --version 确认版本，登录后检查 grok usage --json。",
         }
     }
 }

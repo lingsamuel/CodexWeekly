@@ -14,7 +14,9 @@
   - 额度采集（`collector.rs`）：优先经 daemon 查询（12 秒超时）；不可用、超时或无有效额度的单轮回退到临时 stdio `app-server`，读完即退出。两种链路共用 `limit-core/src/quota_rpc.rs` 解析。
   - 会话状态（`activity.rs`）：每 15 秒通过现有 daemon 读取，不主动拉起新 daemon；无 daemon 时隐藏气泡，不影响额度圆环。
   - 用量目录复用（`usage.rs`）：WSL 优先复用当前活连接在 daemon 初始化时返回的 `codexHome`；来源切换后失效，取不到时回退桥接 shell 解析。
-- **多订阅采集（`subscriptions.rs`）**：Antigravity（`agy usage --json`）与 Grok（`grok usage --json`）固定走系统默认 WSL 发行版，与 Codex 来源和故障完全隔离。Grok 仅保留进程内读数。AGY 按发行版和组独立保存周曲线，选区分析按需读取默认 WSL 的会话日志，详见 [Antigravity 额度趋势与选区分析](antigravity-usage.md)。
+- **多订阅采集（`subscriptions.rs`）**：Antigravity 与 Grok 固定走系统默认 WSL 发行版，与 Codex 来源和故障完全隔离。
+  - Grok 仅支持 Grok Build CLI 2.x（Unified），通过不带会话 ID 的 `grok usage --json` 读取订阅额度。由 CLI 管理登录和后台服务，采集失败时标记离线，不回退到旧版 ACP 接口。读数仅保留在进程内。
+  - AGY 通过 `agy usage --json` 读取额度，按发行版和组独立保存周曲线。选区分析按需读取默认 WSL 的会话日志，详见 [Antigravity 额度趋势与选区分析](antigravity-usage.md)。
 - **并发与修订序号**：`AppState` 维护来源/历史切换序号；异步采样、历史曲线与选区用量返回时必须匹配当前序号，防止快速切换 `A → B → A` 时旧响应回写界面或数据库。
 
 ## SQLite 存储契约

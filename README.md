@@ -22,7 +22,9 @@ Windows x64 桌面悬浮窗，显示 Codex（及可选 Antigravity / Grok）的�
   - 双窗口模式上弧为 5 小时、下弧为 7 天，各有一枚顺时针时间指针；底部节奏按周额度判断（单窗口按当前窗口判断）。剩余额度与剩余时间占比相差 ≤ 5 个百分点显示「用量平稳」。
   - 琥珀色额外重置倒计时来自 [Codex Resets](https://codex-resets.com/zh-CN) 公开公告（每 10 分钟只读拉取，不上传本地数据）。备用重置券不影响倒计时；确认本账号已提前重置后自动恢复普通倒计时。
 - **周窗口自动启动**：默认开启。周额度恢复后若重置时间随查询持续后移，程序会在隔离的临时会话（禁用 MCP、记忆、全局指令与工具）中发送一条真实请求以固定重置时间，可能消耗少量额度；每轮最多重试 3 次，仍未固定时显示警告。依赖文件型 Codex 登录与符号链接，可在「连接设置」关闭。
-- **多订阅轮播**：Antigravity（需 `agy usage --json`）与 Grok（需 `grok usage --json`，旧版可先在 Grok 运行 `/usage`）固定读取**系统默认 WSL 发行版**，独立于 Codex 来源。已同步订阅每 12 秒轮播一次，同步失败的订阅自动跳过（仍可点击角标查看上次读数）。
+- **多订阅轮播**：Antigravity 与 Grok 固定读取**系统默认 WSL 发行版**，独立于 Codex 来源。已同步订阅每 12 秒轮播一次，同步失败的订阅自动跳过（仍可点击角标查看上次读数）。
+  - Antigravity 需能运行 `agy usage --json`。
+  - Grok 仅支持 [Grok Build CLI 2.x（Unified）](https://docs.grok.com/build/whats-new)。从 1.x 升级可运行 `grok update --channel unified`，登录后用 `grok usage --json` 确认能读取订阅额度。
 - **选区用量分析**：Codex 支持按会话预估周额度。Antigravity（AGY）按模型组记录周余量，选区内的会话和 Token 统计覆盖默认 WSL 的全部 AGY 模型，详见 [用量分析口径与隐私说明](manual/usage-analysis.md)。
 
 ## 隐私、排障与诊断
