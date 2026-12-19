@@ -10,14 +10,15 @@ import type { QuotaSample } from '../lib/types';
 const providerIcons = { codex, antigravity, grok };
 
 function BadgeArc({ top = false, share, sample, now }: { top?: boolean; share?: number; sample: QuotaSample | null; now: number }) {
-  const { angleAt, pathLength } = quotaArc(top, share, 20);
+  // 圈外指针的底边宽 7px，留足间隙，避免两枚指针同时接近弧端时重叠。
+  const { angleAt, pathLength } = quotaArc(top, share, 28);
   const circle = { cx: 14, cy: 14, r: 11.4, pathLength, transform: `rotate(${angleAt(0) - 90} 14 14)` };
   const value = sample?.remainingPercent ?? 0;
   const elapsed = quotaPace(sample, now)?.elapsedFraction;
   return <g>
     <circle {...circle} className="quota-badge-track" strokeDasharray={`100 ${pathLength}`} />
     {value > 0 && <circle {...circle} className="quota-badge-value" strokeDasharray={`${value} ${pathLength}`} strokeDashoffset={value - 100} />}
-    {elapsed !== undefined && <path className="quota-badge-pointer" d="M14 .5 L16.2 3 L14 5.5 L11.8 3 Z" transform={`rotate(${angleAt(elapsed)} 14 14)`} />}
+    {elapsed !== undefined && <path className="quota-badge-pointer" d="M14 3 L10.5 -2.8 H17.5 Z" transform={`rotate(${angleAt(elapsed)} 14 14)`} />}
   </g>;
 }
 

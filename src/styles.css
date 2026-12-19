@@ -365,17 +365,17 @@ html[data-view="overlay"] #root { width: 100%; height: 100%; }
 .overlay-widget:has(.overlay-activation-warning) .quota-ring--split .ring-copy { gap: 1px; padding-bottom: 30px; }
 .overlay-widget:has(.overlay-activation-warning) .quota-ring--split .ring-number { font-size: 21px; }
 .quota-ring--split ~ .overlay-status .overlay-activation-warning { position: absolute; bottom: 13px; }
-/* 左侧两个角各容纳一个角标，中间留给主环和拖动操作。 */
-.quota-badges { position: absolute; inset: 2px auto 2px -2px; display: flex; flex-direction: column; justify-content: space-between; z-index: 2; pointer-events: none; }
+/* 角标外侧为指针留出 4px，命中范围仍由圆形按钮决定。 */
+.quota-badges { position: absolute; inset: 2px auto 2px 1px; display: flex; flex-direction: column; justify-content: space-between; z-index: 2; pointer-events: none; }
 .quota-badge-row { position: relative; }
 .quota-badge {
   position: relative; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
   padding: 0; border: 0; background: #fff; box-shadow: 0 1px 4px #25443833; cursor: pointer; pointer-events: auto;
 }
-.quota-badge-ring { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke-width: 1.9; stroke-linecap: round; }
+.quota-badge-ring { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; stroke-width: 1.9; stroke-linecap: round; }
 .quota-badge-track { stroke: #dce8df; }
 .quota-badge-value { stroke: #458f72; }
-.quota-badge-pointer { fill: #204f40; stroke: #fff; stroke-width: .8; stroke-linejoin: round; }
+.quota-badge-pointer { fill: #204f40; stroke: #fff; stroke-width: 1; stroke-linejoin: round; }
 .quota-badge--offline .quota-badge-value { stroke: #b94d59; }
 .quota-badge img { width: 15px; height: 15px; position: relative; }
 .quota-badge--antigravity img { width: 18px; height: 18px; }

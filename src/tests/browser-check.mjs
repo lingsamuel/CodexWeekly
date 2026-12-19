@@ -1337,9 +1337,19 @@ async function verifySubscriptionRotation(browser) {
     const grokBox = await grok.boundingBox();
     assert.equal(agyBox.width, 28);
     assert.equal(agyBox.x, grokBox.x);
+    // 以三角形最远的底角和描边计算整圈旋转所需的空间。
+    const pointerRadius = await agy.locator('.quota-badge-pointer').first().evaluate(pointer => {
+      const svg = pointer.ownerSVGElement;
+      if (getComputedStyle(svg).overflow !== 'visible') return 0;
+      const center = svg.viewBox.baseVal.width / 2;
+      const { x, y } = pointer.getBBox();
+      return Math.hypot(center - x, center - y) + parseFloat(getComputedStyle(pointer).strokeWidth) / 2;
+    });
+    assert.ok(pointerRadius > agyBox.width / 2, '指针应显示在角标外侧');
     for (const box of [agyBox, grokBox]) {
-      const distance = Math.hypot(box.x + box.width / 2 - 88, box.y + box.height / 2 - 88);
-      assert.ok(distance - box.width / 2 > 77, '角标不得覆盖主圆盘');
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      assert.ok(Math.min(x, y, 176 - x, 176 - y) >= pointerRadius, '圈外指针不得被窗口裁切');
+      assert.ok(Math.hypot(x - 88, y - 88) - pointerRadius > 77, '角标和指针不得覆盖主圆盘');
     }
     assert.ok(agyBox.y < 88 && grokBox.y > 88);
     assert.equal(await page.locator('.overlay-widget').evaluate(element => element.getBoundingClientRect().width), 168);
@@ -1355,10 +1365,12 @@ async function verifySubscriptionRotation(browser) {
     const agyPointers = agy.locator('.quota-badge-pointer');
     const before = await pointerAngles(mainPointers);
     const badgeBefore = await pointerAngles(agyPointers);
-    // 角标每侧间隙为 20°，上、下弧分别为 128° 和 192°。演示短窗已过 3 小时，周窗已过 4 天。
+    // 演示短窗已过 3 小时，周窗已过 4 天。两侧间隙为圈外指针预留空间。
+    const topSweep = (360 - 2 * 28) * .4;
+    const bottomSweep = (360 - 2 * 28) * .6;
     assert.equal(badgeBefore.length, 2);
-    assert.ok(Math.abs(badgeBefore[0] - 12.8) < .05);
-    assert.ok(Math.abs(badgeBefore[1] - (84 + 192 * 4 / 7)) < .01);
+    assert.ok(Math.abs(badgeBefore[0] - topSweep * (3 / 5 - .5)) < .05);
+    assert.ok(Math.abs(badgeBefore[1] - (180 + bottomSweep * (4 / 7 - .5))) < .01);
     const grokAngles = await pointerAngles(grok.locator('.quota-badge-pointer'));
     assert.equal(grokAngles.length, 1);
     assert.ok(Math.abs(grokAngles[0] - 360 * 4 / 7) < .01, '单窗口角标按整圈计算时间');
@@ -1366,8 +1378,8 @@ async function verifySubscriptionRotation(browser) {
     assert.equal(await front.textContent(), 'Codex', '查看角标详情时暂停轮播');
     const after = await pointerAngles(mainPointers);
     const badgeAfter = await pointerAngles(agyPointers);
-    assert.ok(Math.abs(badgeAfter[0] - badgeBefore[0] - 128 / 300) < .02, '悬停时角标短窗指针继续前进');
-    assert.ok(Math.abs(badgeAfter[1] - badgeBefore[1] - 192 / 10080) < .005, '角标周窗指针独立推进');
+    assert.ok(Math.abs(badgeAfter[0] - badgeBefore[0] - topSweep / 300) < .02, '悬停时角标短窗指针继续前进');
+    assert.ok(Math.abs(badgeAfter[1] - badgeBefore[1] - bottomSweep / 10080) < .005, '角标周窗指针独立推进');
     assert.ok(Math.abs(after[0] - before[0] - 134.4 / 300) < .02, '五小时指针按分钟推进');
     assert.ok(Math.abs(after[1] - before[1] - 201.6 / 10080) < .005, '周指针保持自己的速度');
     await page.mouse.move(123, 78);
