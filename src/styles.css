@@ -375,6 +375,7 @@ html[data-view="overlay"] #root { width: 100%; height: 100%; }
 .quota-badge-ring { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke-width: 1.9; stroke-linecap: round; }
 .quota-badge-track { stroke: #dce8df; }
 .quota-badge-value { stroke: #458f72; }
+.quota-badge-pointer { fill: #204f40; stroke: #fff; stroke-width: .8; stroke-linejoin: round; }
 .quota-badge--offline .quota-badge-value { stroke: #b94d59; }
 .quota-badge img { width: 15px; height: 15px; position: relative; }
 .quota-badge--antigravity img { width: 18px; height: 18px; }

@@ -51,10 +51,10 @@ export function displayedQuotas(snapshot: AppSnapshot): QuotaDisplay[] {
 
 /** 单窗口始终占整圈。双窗口以 12 点和 6 点为中心，扣除两处间隙再分配弧长。 */
 export function quotaArc(top: boolean, fiveHourShare: number | undefined, gap: number) {
-  if (fiveHourShare === undefined) return { start: 0, sweep: 360, pathLength: 100 };
-  const sweep = (360 - 2 * gap) * (top ? fiveHourShare : 100 - fiveHourShare) / 100;
+  const sweep = fiveHourShare === undefined ? 360 : (360 - 2 * gap) * (top ? fiveHourShare : 100 - fiveHourShare) / 100;
+  const start = fiveHourShare === undefined ? 0 : (top ? 0 : 180) - sweep / 2;
   // 每段可见弧归一为 100，百分比和时间指针都沿顺时针方向增长。
-  return { start: (top ? 0 : 180) - sweep / 2, sweep, pathLength: 360 * 100 / sweep };
+  return { pathLength: 360 * 100 / sweep, angleAt: (fraction: number) => start + fraction * sweep };
 }
 
 export function quotaStatus(status: AppSnapshot['status']) {

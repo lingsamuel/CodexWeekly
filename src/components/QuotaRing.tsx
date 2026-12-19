@@ -32,11 +32,11 @@ export function QuotaRing({
     : safeValue === undefined ? '额度尚未同步' : `剩余 ${percent(safeValue)}%${syncLabel}`;
 
   function arc(top: boolean, remaining?: number, elapsed?: number, extra?: number) {
-    const { start, sweep, pathLength } = quotaArc(top, short?.share, 12);
+    const { angleAt, pathLength } = quotaArc(top, short?.share, 12);
     const hourly = top || windowMinutes === FIVE_HOUR_MINUTES;
     const divisions = hourly ? 5 : windowMinutes === WEEK_MINUTES ? 7 : 0;
-    const rotate = (fraction: number) => `rotate(${start + fraction * sweep} 84 84)`;
-    const circle = { cx: 84, cy: 84, r: 68, pathLength, transform: `rotate(${start - 90} 84 84)` };
+    const rotate = (fraction: number) => `rotate(${angleAt(fraction)} 84 84)`;
+    const circle = { cx: 84, cy: 84, r: 68, pathLength, transform: `rotate(${angleAt(0) - 90} 84 84)` };
     return <g className={top ? 'ring-arc--short' : 'ring-arc--primary'}>
       <circle {...circle} className="ring-track" strokeDasharray={`100 ${pathLength}`} />
       {remaining !== undefined && remaining > 0 && <circle {...circle} className="ring-value" stroke={`url(#${id}-ring)`}

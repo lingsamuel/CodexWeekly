@@ -378,9 +378,18 @@ async function verifySessionDetails(browser) {
     status: 'offline', error: '连接失败',
   };
   await emit('overlay-region-hover', null);
-  await publish({ subscriptions: [antigravity] });
   const quotaBadge = page.locator('.quota-badge--antigravity');
-  await quotaBadge.waitFor();
+  const badgePointers = quotaBadge.locator('.quota-badge-pointer');
+  const short = { ...paceQuota, windowMinutes: 300, resetsAt: paceQuota.recordedAt };
+  await publish({ subscriptions: [{ ...antigravity, groups: [{ ...antigravity.groups[0], windows: [short, paceQuota] }] }] });
+  await badgePointers.waitFor();
+  assert.equal(await quotaBadge.locator('.quota-badge-track').count(), 2);
+  assert.equal(await quotaBadge.locator('g').first().locator('.quota-badge-pointer').count(), 0, '离线时短窗过期只隐藏上弧指针');
+  await publish({ subscriptions: [{ ...antigravity, groups: [{ ...antigravity.groups[0], windows: [{ ...paceQuota, resetsAt: null }] }] }] });
+  await badgePointers.waitFor({ state: 'detached' });
+  assert.equal(await quotaBadge.locator('.quota-badge-value').count(), 1, '缺少重置时间仍保留额度弧');
+  await publish({ subscriptions: [antigravity] });
+  await badgePointers.waitFor();
   assert.ok((await regions()).some(region => region.target === 'antigravity'));
   await emit('overlay-region-hover', 'antigravity');
   await page.getByRole('tooltip').getByText('同步失败 · 上次读数').waitFor();
@@ -1341,11 +1350,24 @@ async function verifySubscriptionRotation(browser) {
     assert.ok(tooltip.y >= 0 && tooltip.y + tooltip.height <= 176, '下角标的提示完全可见');
     await agy.hover();
     await page.getByRole('tooltip').getByText(/5 小时 39%/).waitFor();
-    const pointerAngles = () => page.locator('.ring-pace-pointer').evaluateAll(paths => paths.map(path => path.transform.baseVal.getItem(0).angle));
-    const before = await pointerAngles();
+    const pointerAngles = locator => locator.evaluateAll(paths => paths.map(path => path.transform.baseVal.getItem(0).angle));
+    const mainPointers = page.locator('.ring-pace-pointer');
+    const agyPointers = agy.locator('.quota-badge-pointer');
+    const before = await pointerAngles(mainPointers);
+    const badgeBefore = await pointerAngles(agyPointers);
+    // 角标每侧间隙为 20°，上、下弧分别为 128° 和 192°。演示短窗已过 3 小时，周窗已过 4 天。
+    assert.equal(badgeBefore.length, 2);
+    assert.ok(Math.abs(badgeBefore[0] - 12.8) < .05);
+    assert.ok(Math.abs(badgeBefore[1] - (84 + 192 * 4 / 7)) < .01);
+    const grokAngles = await pointerAngles(grok.locator('.quota-badge-pointer'));
+    assert.equal(grokAngles.length, 1);
+    assert.ok(Math.abs(grokAngles[0] - 360 * 4 / 7) < .01, '单窗口角标按整圈计算时间');
     await page.clock.fastForward(60_000);
     assert.equal(await front.textContent(), 'Codex', '查看角标详情时暂停轮播');
-    const after = await pointerAngles();
+    const after = await pointerAngles(mainPointers);
+    const badgeAfter = await pointerAngles(agyPointers);
+    assert.ok(Math.abs(badgeAfter[0] - badgeBefore[0] - 128 / 300) < .02, '悬停时角标短窗指针继续前进');
+    assert.ok(Math.abs(badgeAfter[1] - badgeBefore[1] - 192 / 10080) < .005, '角标周窗指针独立推进');
     assert.ok(Math.abs(after[0] - before[0] - 134.4 / 300) < .02, '五小时指针按分钟推进');
     assert.ok(Math.abs(after[1] - before[1] - 201.6 / 10080) < .005, '周指针保持自己的速度');
     await page.mouse.move(123, 78);
@@ -1388,6 +1410,9 @@ async function verifySubscriptionRotation(browser) {
     });
     const codex = page.locator('.quota-badge--codex');
     assert.equal(await codex.locator('.quota-badge-track').getAttribute('pathLength'), '100');
+    const [shortAngle] = await pointerAngles(codex.locator('.quota-badge-pointer'));
+    assert.equal(await codex.locator('.quota-badge-pointer').count(), 1);
+    assert.ok(Math.abs(shortAngle - 360 * 181 / 300) < .05, '只显示短窗时指针改用整圈');
     assert.doesNotMatch(await codex.getAttribute('aria-label'), /7 天/);
     await codex.click();
     await page.getByRole('img', { name: 'Codex 剩余 61%' }).waitFor();

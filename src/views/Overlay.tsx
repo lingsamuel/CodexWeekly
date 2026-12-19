@@ -217,7 +217,7 @@ export function Overlay() {
         extraResetFraction={pace?.extra?.elapsedFraction} />
       {back.length > 0 && <div className="quota-badges" ref={quotaBadges}>
         {back.map(quota => <div className="quota-badge-row" key={quota.provider}>
-          <QuotaBadge quota={quota} fiveHourShare={fiveHourShare} onPointerEnter={() => hoverBadgeFromDom(quota.provider)}
+          <QuotaBadge quota={quota} fiveHourShare={fiveHourShare} now={now} onPointerEnter={() => hoverBadgeFromDom(quota.provider)}
             onPointerLeave={() => hoverBadgeFromDom(null)} onClick={() => selectBadge(quota.provider)} />
           {hoveredBadge === quota.provider && <div className="quota-badge-tooltip" role="tooltip">
             <strong>{providerNames[quota.provider]}</strong>
